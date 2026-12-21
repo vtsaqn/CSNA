@@ -25,6 +25,9 @@ class MainActivity : ComponentActivity() {
     private var enabled by mutableStateOf<Set<String>>(emptySet())
     private var status by mutableStateOf("Hãy mở Shizuku và khởi động dịch vụ")
     private var message by mutableStateOf<String?>(null)
+    private var game by mutableStateOf<Set<String>>(emptySet())
+    private var fixed by mutableStateOf(false)
+    private val prefs by lazy { getSharedPreferences("myseng", MODE_PRIVATE) }
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, ShellService::class.java.name))
@@ -32,10 +35,10 @@ class MainActivity : ComponentActivity() {
     }
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            shell = IShell.Stub.asInterface(binder)
+            shell = LoggingShell(IShell.Stub.asInterface(binder))
             run { sh ->
                 enabled = load(sh)
-                if (enabled.isNotEmpty()) withContext(Dispatchers.IO) { Perf.fixed(sh, true) }
+                if (fixed) Perf.fixed(sh, true)
             }
         }
         override fun onServiceDisconnected(name: ComponentName) { shell = null }
@@ -53,6 +56,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        game = prefs.getStringSet("game", emptySet())!!.toSet()
+        fixed = prefs.getBoolean("fixed", false)
         Shizuku.addRequestPermissionResultListener(onPermission)
         Shizuku.addBinderDeadListener(onDead)
         Shizuku.addBinderReceivedListenerSticky(onBinder)
@@ -67,16 +72,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            MySengScreen(apps, enabled, shell != null, status, message,
+            MySengScreen(apps, enabled, game, fixed, shell != null, status, message,
                 onMessageShown = { message = null },
                 onConnect = ::connect,
-                onToggle = ::toggle,
-                onReset = { run { sh ->
-                    withContext(Dispatchers.IO) {
-                        enabled.forEach { Perf.game(sh, it, false) }
-                        Perf.fixed(sh, false)
-                    }
-                    Angle.reset(sh); enabled = load(sh); message = "Đã đặt lại mặc định" } })
+                onAngle = ::toggleAngle,
+                onGame = ::toggleGame,
+                onFixed = ::toggleFixed,
+                onReset = ::reset)
         }
     }
 
@@ -88,36 +90,55 @@ class MainActivity : ComponentActivity() {
         } else if (shell == null) Shizuku.bindUserService(args, connection)
     }
 
-    private suspend fun load(sh: IShell) = withContext(Dispatchers.IO) {
-        Angle.read(sh).filterValues { it == "angle" }.keys
-    }
+    private fun load(sh: IShell) = Angle.read(sh).filterValues { it == "angle" }.keys
 
-    private fun run(block: suspend (IShell) -> Unit) {
+    // Mọi lệnh chạy lần lượt trên luồng nền.
+    private fun run(block: (IShell) -> Unit) {
         val sh = shell ?: return
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             lock.withLock {
                 try { block(sh) } catch (e: Exception) { message = "Lỗi: ${e.message}" }
             }
         }
     }
 
-    private fun toggle(app: AppItem, on: Boolean) = run { sh ->
-        val failed = withContext(Dispatchers.IO) {
-            Angle.set(sh, app.pkg, on)
-            val failed = mutableListOf<String>()
-            if (!Perf.game(sh, app.pkg, on)) failed += "game mode"
-            val anyOn = Angle.read(sh).containsValue("angle")
-            if (!Perf.fixed(sh, anyOn)) failed += "fixed performance"
-            // Chỉ tự đóng app người dùng; đóng app hệ thống có thể gây lỗi máy.
-            if (!app.system && app.pkg != "moe.shizuku.privileged.api")
-                sh.exec("am force-stop ${app.pkg}")
-            failed
-        }
+    private fun toggleAngle(app: AppItem, on: Boolean) = run { sh ->
+        Angle.set(sh, app.pkg, on)
+        // Chỉ tự đóng app người dùng.
+        if (!app.system && app.pkg != "moe.shizuku.privileged.api")
+            sh.exec("am force-stop ${app.pkg}")
         enabled = load(sh)
         message = "${app.name}: ${if (on) "bật" else "tắt"} ANGLE" +
-            (if (app.system) ". Khởi động lại máy để áp dụng" else ". Mở lại app để áp dụng") +
-            (if (failed.isEmpty()) "" else ". Lệnh lỗi: ${failed.joinToString()}")
+            if (app.system) ". Khởi động lại máy để áp dụng" else ""
     }
+
+    private fun toggleGame(app: AppItem, on: Boolean) = run { sh ->
+        if (Perf.game(sh, app.pkg, on)) {
+            game = if (on) game + app.pkg else game - app.pkg
+            save()
+        } else { message = "Lệnh game mode lỗi, xem tab Log" }
+    }
+
+    private fun toggleFixed(on: Boolean) = run { sh ->
+        if (Perf.fixed(sh, on)) {
+            fixed = on
+            save()
+        } else { message = "Lệnh fixed performance lỗi, xem tab Log" }
+    }
+
+    private fun reset() = run { sh ->
+        (game + enabled).forEach { Perf.game(sh, it, false) }
+        Perf.fixed(sh, false)
+        Angle.reset(sh)
+        game = emptySet()
+        fixed = false
+        save()
+        enabled = load(sh)
+        message = "Đã đặt lại mặc định"
+    }
+
+    private fun save() =
+        prefs.edit().putStringSet("game", game).putBoolean("fixed", fixed).apply()
 
     override fun onDestroy() {
         Shizuku.removeBinderReceivedListener(onBinder)
