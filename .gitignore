@@ -1,0 +1,4 @@
+app/debug.keystore
+.gradle/
+build/
+app/build/
