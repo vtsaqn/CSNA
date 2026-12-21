@@ -1,0 +1,173 @@
+package vn.rr.replay;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.util.List;
+import java.util.function.IntConsumer;
+
+public class ReplayActivity extends Activity {
+    static final int[] SCALE = {100, 75, 50, 33}, FPS = {15, 24, 30, 60},
+            MBPS = {1, 2, 3, 4, 6, 8, 12, 16, 24}, BUF = {15, 30}, RAM = {32, 64, 128, 256, 512};
+
+    private List<CodecUtil.Item> codecs;
+    private Button btn;
+    private TextView info, shz;
+
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    private static int idx(int[] a, int v) {
+        for (int i = 0; i < a.length; i++) if (a[i] == v) return i;
+        return 0;
+    }
+
+    private static String[] strs(int[] a, String suffix) {
+        String[] s = new String[a.length];
+        for (int i = 0; i < a.length; i++) s[i] = a[i] + suffix;
+        return s;
+    }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        codecs = CodecUtil.list();
+        info = new TextView(this);
+        shz = new TextView(this);
+
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.VERTICAL);
+        int p = dp(16);
+        r.setPadding(p, p, p, p);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(r);
+        sv.setFitsSystemWindows(true); // Android 15 vẽ tràn viền
+        setContentView(sv);
+
+        TextView t = new TextView(this);
+        t.setText("ReplayRec · ghi màn hình hồi tưởng");
+        t.setTextSize(20);
+        r.addView(t);
+
+        r.addView(button("1. Cấp quyền bong bóng", v -> startActivity(new Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
+        r.addView(button("2. Cấp quyền thông báo", v -> {
+            if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
+        }));
+        r.addView(button("3. (Tuỳ chọn) Cấp quyền qua Shizuku", v -> shizuku()));
+        r.addView(shz);
+
+        String[] cl = new String[codecs.size()];
+        int cs = 0;
+        CodecUtil.Item cur = CodecUtil.find(codecs, Prefs.codec(this));
+        if (cur == null) cur = CodecUtil.best(codecs);
+        for (int i = 0; i < cl.length; i++) {
+            cl[i] = codecs.get(i).label;
+            if (codecs.get(i) == cur) cs = i;
+        }
+        spinner(r, "Codec (HW xếp trước)", cl, cs, i -> getSharedPreferences("cfg", 0).edit().putString("codec", codecs.get(i).name).apply());
+        spinner(r, "Độ phân giải (so với màn hình)", strs(SCALE, "%"), idx(SCALE, Prefs.scale(this)), i -> Prefs.put(this, "scale", SCALE[i]));
+        spinner(r, "Frame rate", strs(FPS, " fps"), idx(FPS, Prefs.fps(this)), i -> Prefs.put(this, "fps", FPS[i]));
+        spinner(r, "Bitrate", strs(MBPS, " Mbps"), idx(MBPS, Prefs.mbps(this)), i -> Prefs.put(this, "mbps", MBPS[i]));
+        spinner(r, "Thời lượng đệm (hồi tưởng tối đa)", strs(BUF, " giây"), idx(BUF, Prefs.buf(this)), i -> Prefs.put(this, "buf", BUF[i]));
+        spinner(r, "RAM tối đa (vượt thì ghi tạm xuống bộ nhớ)", strs(RAM, " MB"), idx(RAM, Prefs.ram(this)), i -> Prefs.put(this, "ram", RAM[i]));
+
+        info.setPadding(0, dp(12), 0, dp(12));
+        r.addView(info);
+        btn = button("", v -> toggle());
+        r.addView(btn);
+        TextView n = new TextView(this);
+        n.setText("Video lưu tại Movies/ReplayRec. Đổi cài đặt xong cần Dừng rồi Bắt đầu lại.");
+        r.addView(n);
+
+        Sh.listen(this::grantThread);
+        upd();
+    }
+
+    private Button button(String s, View.OnClickListener l) {
+        Button x = new Button(this);
+        x.setText(s);
+        x.setAllCaps(false);
+        x.setOnClickListener(l);
+        return x;
+    }
+
+    private void spinner(LinearLayout r, String label, String[] items, int sel, IntConsumer cb) {
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setPadding(0, dp(12), 0, 0);
+        r.addView(l);
+        Spinner s = new Spinner(this);
+        ArrayAdapter<String> a = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        s.setAdapter(a);
+        s.setSelection(sel);
+        s.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int i, long id) { cb.accept(i); upd(); }
+            @Override public void onNothingSelected(AdapterView<?> p) { }
+        });
+        r.addView(s);
+    }
+
+    private void upd() {
+        int buf = Prefs.buf(this), mb = Prefs.mbps(this);
+        double est = mb * (buf + 1) / 8.0;
+        info.setText(String.format("Ước tính bộ đệm ≈ %.0f MB (%d Mbps × %ds)", est, mb, buf + 1));
+        btn.setText(ReplayService.running ? "Dừng ghi" : "Bắt đầu ghi");
+        shz.setText(Sh.alive() ? (Sh.granted() ? "Shizuku: sẵn sàng" : "Shizuku: chạy, chưa cấp quyền cho app")
+                : "Shizuku: chưa chạy");
+    }
+
+    @Override protected void onResume() { super.onResume(); upd(); }
+
+    @Override protected void onDestroy() { Sh.unlisten(); super.onDestroy(); }
+
+    private void toggle() {
+        if (ReplayService.running) {
+            startService(new Intent(this, ReplayService.class).setAction(ReplayService.A_STOP));
+            btn.postDelayed(this::upd, 500);
+        } else {
+            startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(), 1);
+        }
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == 1 && res == RESULT_OK) {
+            startForegroundService(new Intent(this, ReplayService.class).setAction(ReplayService.A_START)
+                    .putExtra("rc", res).putExtra("data", data));
+            btn.postDelayed(this::upd, 800);
+            moveTaskToBack(true);
+        }
+    }
+
+    private void shizuku() {
+        if (!Sh.alive()) { Toast.makeText(this, "Hãy mở app Shizuku và khởi động nó trước", Toast.LENGTH_LONG).show(); return; }
+        if (!Sh.granted()) { Sh.request(); return; }
+        grantThread();
+    }
+
+    private void grantThread() {
+        final Context c = getApplicationContext();
+        new Thread(() -> {
+            String msg;
+            try { Sh.grantAll(c.getPackageName()); msg = "Đã cấp quyền qua Shizuku"; }
+            catch (Exception e) { msg = "Shizuku lỗi: " + e.getMessage(); }
+            final String m = msg;
+            runOnUiThread(() -> { Toast.makeText(c, m, Toast.LENGTH_LONG).show(); upd(); });
+        }).start();
+    }
+}
