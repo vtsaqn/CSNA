@@ -45,22 +45,25 @@ fun MySengScreen(
         val shown = apps.filter {
             (showSystem || !it.system || it.pkg in enabled) &&
                 (it.name.contains(query, true) || it.pkg.contains(query, true))
-        }
+        }.sortedByDescending { it.pkg in enabled }
         Scaffold(
             topBar = {
                 TopAppBar(title = { Text("MySeng") }, actions = {
                     TextButton(onReset, enabled = ready) { Text("Đặt lại") }
                 })
             },
-            snackbarHost = { SnackbarHost(snack) }
-        ) { pad ->
-            Column(Modifier.padding(pad)) {
-                if (!ready) Card(Modifier.fillMaxWidth().padding(16.dp)) {
+            bottomBar = {
+                if (!ready) Card(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp)) {
                     Column(Modifier.padding(16.dp)) {
                         Text(status)
                         Button(onConnect, Modifier.padding(top = 8.dp)) { Text("Kết nối Shizuku") }
                     }
                 }
+            },
+            snackbarHost = { SnackbarHost(snack) }
+        ) { pad ->
+            Column(Modifier.padding(pad)) {
+                if (apps.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
                 OutlinedTextField(query, { query = it },
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     placeholder = { Text("Tìm ứng dụng") },

@@ -33,7 +33,10 @@ class MainActivity : ComponentActivity() {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             shell = IShell.Stub.asInterface(binder)
-            run { sh -> enabled = load(sh) }
+            run { sh ->
+                enabled = load(sh)
+                if (enabled.isNotEmpty()) withContext(Dispatchers.IO) { Perf.fixed(sh, true) }
+            }
         }
         override fun onServiceDisconnected(name: ComponentName) { shell = null }
     }
@@ -68,7 +71,12 @@ class MainActivity : ComponentActivity() {
                 onMessageShown = { message = null },
                 onConnect = ::connect,
                 onToggle = ::toggle,
-                onReset = { run { sh -> Angle.reset(sh); enabled = load(sh); message = "Đã đặt lại mặc định" } })
+                onReset = { run { sh ->
+                    withContext(Dispatchers.IO) {
+                        enabled.forEach { Perf.game(sh, it, false) }
+                        Perf.fixed(sh, false)
+                    }
+                    Angle.reset(sh); enabled = load(sh); message = "Đã đặt lại mặc định" } })
         }
     }
 
@@ -94,15 +102,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggle(app: AppItem, on: Boolean) = run { sh ->
-        withContext(Dispatchers.IO) {
+        val failed = withContext(Dispatchers.IO) {
             Angle.set(sh, app.pkg, on)
+            val failed = mutableListOf<String>()
+            if (!Perf.game(sh, app.pkg, on)) failed += "game mode"
+            val anyOn = Angle.read(sh).containsValue("angle")
+            if (!Perf.fixed(sh, anyOn)) failed += "fixed performance"
             // Chỉ tự đóng app người dùng; đóng app hệ thống có thể gây lỗi máy.
             if (!app.system && app.pkg != "moe.shizuku.privileged.api")
                 sh.exec("am force-stop ${app.pkg}")
+            failed
         }
         enabled = load(sh)
         message = "${app.name}: ${if (on) "bật" else "tắt"} ANGLE" +
-            if (app.system) ". Khởi động lại máy để áp dụng" else ". Mở lại app để áp dụng"
+            (if (app.system) ". Khởi động lại máy để áp dụng" else ". Mở lại app để áp dụng") +
+            (if (failed.isEmpty()) "" else ". Lệnh lỗi: ${failed.joinToString()}")
     }
 
     override fun onDestroy() {
