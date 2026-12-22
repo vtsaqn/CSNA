@@ -111,10 +111,10 @@ public class ReplayService extends Service {
             return;
         }
         running = true;
-        if (Settings.canDrawOverlays(this)) {
+        if (Prefs.bubble(this) && Settings.canDrawOverlays(this)) {
             bubble = new Bubble(this);
             bubble.show();
-        } else toast("Chưa cấp quyền bong bóng — dùng nút trong thông báo");
+        } else if (Prefs.bubble(this)) toast("Chưa cấp quyền bong bóng — dùng nút trong thông báo");
     }
 
     private int align(double v) { return Math.max(16, (int) Math.round(v / 16.0) * 16); }

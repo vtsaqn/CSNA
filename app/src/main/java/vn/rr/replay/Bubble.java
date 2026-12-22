@@ -11,7 +11,7 @@ import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Bong bóng nổi: chạm để mở menu Lưu 15s / 30s / Dừng, kéo để di chuyển. */
+/** Bong bóng nổi: chạm để lưu (hoặc mở menu nếu chưa chọn mặc định), kéo để di chuyển. */
 final class Bubble {
     private final ReplayService svc;
     private final WindowManager wm;
@@ -49,14 +49,18 @@ final class Bubble {
             float dx, dy;
             int sx, sy;
             boolean moved;
+            boolean longFired;
+            final Runnable longPress = () -> { longFired = true; toggle(); };
             @Override public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
                         sx = lp.x; sy = lp.y; dx = e.getRawX(); dy = e.getRawY(); moved = false;
+                        longFired = false;
+                        if (Prefs.defSec(svc) != 0) dot.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         float mx = e.getRawX() - dx, my = e.getRawY() - dy;
-                        if (Math.abs(mx) > slop || Math.abs(my) > slop) moved = true;
+                        if (Math.abs(mx) > slop || Math.abs(my) > slop) { moved = true; dot.removeCallbacks(longPress); }
                         if (moved) {
                             lp.x = sx + (int) mx;
                             lp.y = sy + (int) my;
@@ -64,7 +68,8 @@ final class Bubble {
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
-                        if (!moved) toggle();
+                        dot.removeCallbacks(longPress);
+                        if (!moved) { if (!longFired) tap(); }
                         else Prefs.put(svc, "bx", lp.x);
                         if (moved) Prefs.put(svc, "by", lp.y);
                         return true;
@@ -72,6 +77,13 @@ final class Bubble {
                 return false;
             }
         });
+    }
+
+    /** Đã chọn sẵn thời lượng thì chạm là lưu luôn; chạm giữ để mở menu. Chưa chọn thì chạm mở menu. */
+    private void tap() {
+        int def = Prefs.defSec(svc);
+        if (def != 0) svc.save(def);
+        else toggle();
     }
 
     private int dp(int v) { return (int) (v * svc.getResources().getDisplayMetrics().density); }

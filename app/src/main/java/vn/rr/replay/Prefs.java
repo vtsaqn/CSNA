@@ -13,5 +13,7 @@ final class Prefs {
     static int audio(Context c) { return sp(c).getInt("audio", 1); } // 0 tắt, 1 trong máy, 2 micro
     static String acodec(Context c) { return sp(c).getString("acodec", ""); }
     static int abr(Context c) { return sp(c).getInt("abr", 128); }
+    static boolean bubble(Context c) { return sp(c).getInt("bubble", 1) == 1; }
+    static int defSec(Context c) { return sp(c).getInt("defsec", 0); } // 0 = hỏi mỗi lần
     static void put(Context c, String k, int v) { sp(c).edit().putInt(k, v).apply(); }
 }

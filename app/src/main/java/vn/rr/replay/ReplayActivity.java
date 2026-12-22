@@ -24,7 +24,7 @@ import java.util.function.IntConsumer;
 
 public class ReplayActivity extends Activity {
     static final int[] SCALE = {100, 75, 50, 33}, FPS = {15, 24, 30, 60},
-            MBPS = {1, 2, 3, 4, 6, 8, 12, 16, 24}, ABR = {64, 96, 128, 192};
+            MBPS = {1, 2, 3, 4, 6, 8, 12, 16, 24}, ABR = {64, 96, 128, 192}, DEFS = {0, 15, 30};
 
     private List<CodecUtil.Item> codecs;
     private Button btn;
@@ -84,6 +84,10 @@ public class ReplayActivity extends Activity {
         spinner(r, "Frame rate", strs(FPS, " fps"), idx(FPS, Prefs.fps(this)), i -> Prefs.put(this, "fps", FPS[i]));
         spinner(r, "Bitrate", strs(MBPS, " Mbps"), idx(MBPS, Prefs.mbps(this)), i -> Prefs.put(this, "mbps", MBPS[i]));
 
+        spinner(r, "Nút nổi", new String[]{"Hiện nút nổi", "Ẩn nút nổi (lưu bằng thông báo)"},
+                Prefs.bubble(this) ? 0 : 1, i -> Prefs.put(this, "bubble", i == 0 ? 1 : 0));
+        spinner(r, "Khi chạm nút nổi", new String[]{"Hỏi mỗi lần", "Lưu 15s ngay", "Lưu 30s ngay"},
+                idx(DEFS, Prefs.defSec(this)), i -> Prefs.put(this, "defsec", DEFS[i]));
         spinner(r, "Âm thanh", new String[]{"Tắt", "Âm thanh trong máy", "Micro"}, Prefs.audio(this), i -> {
             Prefs.put(this, "audio", i);
             if (i != 0 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
