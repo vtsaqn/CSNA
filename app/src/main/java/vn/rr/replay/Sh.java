@@ -47,6 +47,7 @@ final class Sh {
         return exec("appops set " + pkg + " PROJECT_MEDIA allow;"
                 + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow;"
                 + "pm grant " + pkg + " android.permission.POST_NOTIFICATIONS;"
+                + "pm grant " + pkg + " android.permission.RECORD_AUDIO;"
                 + "dumpsys deviceidle whitelist +" + pkg);
     }
 }

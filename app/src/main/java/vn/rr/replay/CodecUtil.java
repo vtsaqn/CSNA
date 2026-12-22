@@ -49,6 +49,26 @@ final class CodecUtil {
         return out;
     }
 
+    /** Bộ mã hóa AAC, phần cứng xếp trước. */
+    static List<Item> audioList() {
+        ArrayList<Item> out = new ArrayList<>();
+        for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (!i.isEncoder()) continue;
+            for (String t : i.getSupportedTypes()) {
+                if (!t.equals("audio/mp4a-latm")) continue;
+                Item it = new Item();
+                it.name = i.getName();
+                it.mime = t;
+                it.info = i;
+                it.hw = i.isHardwareAccelerated() && !i.isSoftwareOnly();
+                it.label = (it.hw ? "[HW] " : "[SW] ") + "AAC-LC · " + it.name;
+                out.add(it);
+            }
+        }
+        Collections.sort(out, (a, b) -> a.hw == b.hw ? 0 : (a.hw ? -1 : 1));
+        return out;
+    }
+
     static Item find(List<Item> l, String name) {
         for (Item i : l) if (i.name.equals(name)) return i;
         return null;

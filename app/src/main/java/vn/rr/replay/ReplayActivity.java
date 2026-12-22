@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
@@ -23,7 +24,7 @@ import java.util.function.IntConsumer;
 
 public class ReplayActivity extends Activity {
     static final int[] SCALE = {100, 75, 50, 33}, FPS = {15, 24, 30, 60},
-            MBPS = {1, 2, 3, 4, 6, 8, 12, 16, 24}, BUF = {15, 30}, RAM = {32, 64, 128, 256, 512};
+            MBPS = {1, 2, 3, 4, 6, 8, 12, 16, 24}, ABR = {64, 96, 128, 192};
 
     private List<CodecUtil.Item> codecs;
     private Button btn;
@@ -82,15 +83,31 @@ public class ReplayActivity extends Activity {
         spinner(r, "Độ phân giải (so với màn hình)", strs(SCALE, "%"), idx(SCALE, Prefs.scale(this)), i -> Prefs.put(this, "scale", SCALE[i]));
         spinner(r, "Frame rate", strs(FPS, " fps"), idx(FPS, Prefs.fps(this)), i -> Prefs.put(this, "fps", FPS[i]));
         spinner(r, "Bitrate", strs(MBPS, " Mbps"), idx(MBPS, Prefs.mbps(this)), i -> Prefs.put(this, "mbps", MBPS[i]));
-        spinner(r, "Thời lượng đệm (hồi tưởng tối đa)", strs(BUF, " giây"), idx(BUF, Prefs.buf(this)), i -> Prefs.put(this, "buf", BUF[i]));
-        spinner(r, "RAM tối đa (vượt thì ghi tạm xuống bộ nhớ)", strs(RAM, " MB"), idx(RAM, Prefs.ram(this)), i -> Prefs.put(this, "ram", RAM[i]));
+
+        spinner(r, "Âm thanh", new String[]{"Tắt", "Âm thanh trong máy", "Micro"}, Prefs.audio(this), i -> {
+            Prefs.put(this, "audio", i);
+            if (i != 0 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 3);
+        });
+        List<CodecUtil.Item> ac = CodecUtil.audioList();
+        String[] al = new String[Math.max(1, ac.size())];
+        int as = 0;
+        al[0] = "Không có bộ mã hóa AAC";
+        for (int i = 0; i < ac.size(); i++) {
+            al[i] = ac.get(i).label;
+            if (ac.get(i).name.equals(Prefs.acodec(this))) as = i;
+        }
+        spinner(r, "Codec âm thanh", al, as, i -> {
+            if (i < ac.size()) getSharedPreferences("cfg", 0).edit().putString("acodec", ac.get(i).name).apply();
+        });
+        spinner(r, "Bitrate âm thanh", strs(ABR, " kbps"), idx(ABR, Prefs.abr(this)), i -> Prefs.put(this, "abr", ABR[i]));
 
         info.setPadding(0, dp(12), 0, dp(12));
         r.addView(info);
         btn = button("", v -> toggle());
         r.addView(btn);
         TextView n = new TextView(this);
-        n.setText("Video lưu tại Movies/ReplayRec. Đổi cài đặt xong cần Dừng rồi Bắt đầu lại.");
+        n.setText("Video lưu tại Movies/ReplayRec. Quá 30s thì phần cũ bị xóa. Đổi cài đặt xong cần Dừng rồi Bắt đầu lại.");
         r.addView(n);
 
         Sh.listen(this::grantThread);
@@ -123,9 +140,9 @@ public class ReplayActivity extends Activity {
     }
 
     private void upd() {
-        int buf = Prefs.buf(this), mb = Prefs.mbps(this);
-        double est = mb * (buf + 1) / 8.0;
-        info.setText(String.format("Ước tính bộ đệm ≈ %.0f MB (%d Mbps × %ds)", est, mb, buf + 1));
+        int mb = Prefs.mbps(this);
+        double est = (mb + (Prefs.audio(this) == 0 ? 0 : Prefs.abr(this) / 1000.0)) * 31 / 8.0;
+        info.setText(String.format("Giữ 30s gần nhất, chỉ trong RAM: ≈ %.0f MB", est));
         btn.setText(ReplayService.running ? "Dừng ghi" : "Bắt đầu ghi");
         shz.setText(Sh.alive() ? (Sh.granted() ? "Shizuku: sẵn sàng" : "Shizuku: chạy, chưa cấp quyền cho app")
                 : "Shizuku: chưa chạy");

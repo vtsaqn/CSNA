@@ -36,6 +36,7 @@ public class ReplayService extends Service {
     private MediaProjection mp;
     private VirtualDisplay vd;
     private Encoder enc;
+    private AudioCap audio;
     private Bubble bubble;
     private CodecUtil.Item item;
     private int fps, bitrate, scale, dpi, longSide, shortSide;
@@ -59,7 +60,15 @@ public class ReplayService extends Service {
         wh = new Handler(work.getLooper());
         NotificationChannel ch = new NotificationChannel("rr", "ReplayRec", NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(ch);
-        startForeground(1, notif(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        int am = Prefs.audio(this);
+        if (am != 0 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            am = 0;
+            toast("Chưa cấp quyền ghi âm — chỉ ghi hình");
+        }
+        final int audioMode = am;
+        startForeground(1, notif(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                | (audioMode == 2 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0));
         try {
             Intent data = in.getParcelableExtra("data");
             mp = getSystemService(MediaProjectionManager.class).getMediaProjection(in.getIntExtra("rc", 0), data);
@@ -80,12 +89,22 @@ public class ReplayService extends Service {
             shortSide = Math.min(b.width(), b.height());
             land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
 
-            rb.config(Prefs.buf(this), Prefs.ram(this), getCacheDir());
+            rb.clear();
             int[] s = size();
             enc = new Encoder(item, s[0], s[1], fps, bitrate, rb);
             enc.start();
             vd = mp.createVirtualDisplay("rr", s[0], s[1], dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, enc.surface, null, null);
+            if (audioMode != 0) {
+                try {
+                    CodecUtil.Item ai = CodecUtil.find(CodecUtil.audioList(), Prefs.acodec(this));
+                    if (ai == null) ai = CodecUtil.audioList().get(0);
+                    audio = new AudioCap(mp, audioMode, ai, Prefs.abr(this), rb);
+                } catch (Exception e) {
+                    audio = null;
+                    toast("Không ghi được âm thanh: " + e.getMessage());
+                }
+            }
         } catch (Exception e) {
             toast("Không khởi động được: " + e.getMessage());
             stopSelf();
@@ -168,7 +187,7 @@ public class ReplayService extends Service {
         Notification.Builder b = new Notification.Builder(this, "rr")
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle("ReplayRec đang ghi hồi tưởng")
-                .setContentText("Giữ " + Prefs.buf(this) + "s gần nhất trong RAM")
+                .setContentText("Giữ 30s gần nhất trong RAM" + (Prefs.audio(this) == 0 ? "" : " + âm thanh"))
                 .setOngoing(true)
                 .addAction(act("Lưu 15s", A_SAVE, 15, 1));
         if (Prefs.buf(this) >= 30) b.addAction(act("Lưu 30s", A_SAVE, 30, 2));
@@ -181,6 +200,7 @@ public class ReplayService extends Service {
         if (bubble != null) bubble.hide();
         if (wh != null) wh.removeCallbacksAndMessages(null);
         try { if (vd != null) vd.release(); } catch (Exception ignored) { }
+        if (audio != null) audio.stop();
         if (enc != null) enc.stop();
         try { if (mp != null) mp.stop(); } catch (Exception ignored) { }
         rb.clear();

@@ -9,9 +9,6 @@ import android.net.Uri;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
@@ -22,18 +19,16 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Bộ đệm vòng chứa dữ liệu ĐÃ NÉN (H.264/H.265), chia theo GOP (mỗi GOP bắt đầu bằng keyframe).
- * GOP mới nhất ở RAM; vượt hạn mức RAM thì GOP cũ được đẩy xuống file cache.
+ * Bộ đệm vòng chỉ nằm trong RAM, giữ 30 giây gần nhất của hình (chia theo GOP) và tiếng.
+ * Phần cũ hơn bị xóa hẳn, không ghi xuống bộ nhớ.
  */
 final class RingBuffer {
     static final class Gop {
-        volatile byte[] data = new byte[128 * 1024];
-        volatile File file;
+        byte[] data = new byte[128 * 1024];
         int len, n;
         long[] pts = new long[64];
         int[] sz = new int[64], fl = new int[64];
         long start, end;
-        boolean inRam = true;
 
         void add(ByteBuffer b, MediaCodec.BufferInfo i) {
             if (len + i.size > data.length) data = Arrays.copyOf(data, Math.max(data.length * 2, len + i.size));
@@ -65,41 +60,36 @@ final class RingBuffer {
             g.fl = Arrays.copyOf(fl, n);
             return g;
         }
-
-        byte[] bytes() throws IOException {
-            byte[] d = data;
-            if (d != null) return d;
-            byte[] r = new byte[len];
-            try (FileInputStream in = new FileInputStream(file)) {
-                int o = 0, k;
-                while (o < len && (k = in.read(r, o, len - o)) > 0) o += k;
-            }
-            return r;
-        }
     }
+
+    private static final class Au {
+        final byte[] d;
+        final long pts;
+        Au(byte[] d, long pts) { this.d = d; this.pts = pts; }
+    }
+
+    static final long KEEP_US = 30_000_000L;
 
     private final ArrayList<Gop> q = new ArrayList<>();
+    private final ArrayList<Au> aq = new ArrayList<>();
     private Gop cur;
-    private MediaFormat fmt;
-    private long bufUs = 31_000_000L, ramLimit = 64L << 20, lastPts;
-    private File dir;
-    private boolean hold;
-    private int seq;
-
-    synchronized void config(int bufSec, int ramMb, File cacheDir) {
-        bufUs = bufSec * 1_000_000L;
-        ramLimit = ramMb * 1024L * 1024L;
-        dir = cacheDir;
-        File[] old = dir.listFiles();
-        if (old != null) for (File f : old) if (f.getName().startsWith("g")) f.delete();
-    }
+    private MediaFormat fmt, afmt;
+    private long lastPts;
 
     synchronized void setFormat(MediaFormat f) { fmt = f; }
+
+    synchronized void setAudioFormat(MediaFormat f) { afmt = f; }
 
     synchronized void onFrame(ByteBuffer b, MediaCodec.BufferInfo i) {
         if ((i.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 || i.size <= 0) return;
         boolean key = (i.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-        if (key && cur != null && cur.n > 0) finish();
+        if (key && cur != null && cur.n > 0) {
+            cur.trim();
+            q.add(cur);
+            cur = null;
+            while (q.size() >= 2 && lastPts - q.get(1).start >= KEEP_US) q.remove(0);
+            dropOldAudio();
+        }
         if (cur == null) {
             if (!key) return;
             cur = new Gop();
@@ -108,69 +98,58 @@ final class RingBuffer {
         lastPts = i.presentationTimeUs;
     }
 
-    private void finish() {
-        cur.trim();
-        q.add(cur);
-        cur = null;
-        spill();
-        evict();
+    synchronized void onAudio(ByteBuffer b, MediaCodec.BufferInfo i) {
+        if ((i.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 || i.size <= 0) return;
+        byte[] d = new byte[i.size];
+        b.position(i.offset);
+        b.limit(i.offset + i.size);
+        b.get(d);
+        aq.add(new Au(d, i.presentationTimeUs));
+        if (aq.size() > 3000) aq.remove(0); // chưa có hình thì vẫn chặn phình RAM
     }
 
-    private void spill() {
-        long ram = 0;
-        for (Gop g : q) if (g.inRam) ram += g.len;
-        for (int k = 0; k < q.size() - 1 && ram > ramLimit; k++) {
-            Gop g = q.get(k);
-            if (!g.inRam) continue;
-            File f = new File(dir, "g" + (seq++) + ".bin");
-            try (FileOutputStream o = new FileOutputStream(f)) {
-                o.write(g.data, 0, g.len);
-            } catch (IOException e) { break; }
-            g.file = f;
-            g.inRam = false;
-            g.data = null;
-            ram -= g.len;
-        }
+    // Tiếng cũ hơn GOP cũ nhất của hình không bao giờ được dùng đến.
+    private void dropOldAudio() {
+        if (q.isEmpty()) return;
+        long min = q.get(0).start;
+        int k = 0;
+        while (k < aq.size() && aq.get(k).pts < min) k++;
+        if (k > 0) aq.subList(0, k).clear();
     }
-
-    private void evict() {
-        if (hold) return;
-        while (q.size() >= 2 && lastPts - q.get(1).start >= bufUs) drop(q.remove(0));
-    }
-
-    private void drop(Gop g) { if (g.file != null) g.file.delete(); }
 
     synchronized void clear() {
-        for (Gop g : q) drop(g);
         q.clear();
+        aq.clear();
         cur = null;
     }
 
     /** Lưu `sec` giây gần nhất ra Movies/ReplayRec. Trả về null nếu chưa có dữ liệu. */
     Uri save(ContentResolver cr, int sec) throws Exception {
         List<Gop> list;
-        MediaFormat f;
+        List<Au> audio;
+        MediaFormat f, af;
         long last;
         synchronized (this) {
             if (fmt == null) return null;
             list = new ArrayList<>(q);
             if (cur != null && cur.n > 0) list.add(cur.copy());
             if (list.isEmpty()) return null;
-            hold = true;
+            audio = new ArrayList<>(aq);
             f = fmt;
+            af = afmt;
             last = lastPts;
         }
-        try {
-            long cutoff = last - sec * 1_000_000L;
-            int first = list.size() - 1;
-            while (first > 0 && list.get(first).start > cutoff) first--;
-            return mux(cr, f, list.subList(first, list.size()));
-        } finally {
-            synchronized (this) { hold = false; evict(); }
-        }
+        long cutoff = last - sec * 1_000_000L;
+        int first = list.size() - 1;
+        while (first > 0 && list.get(first).start > cutoff) first--;
+        List<Gop> selected = list.subList(first, list.size());
+        long base = selected.get(0).start;
+        ArrayList<Au> selectedAudio = new ArrayList<>();
+        for (Au a : audio) if (a.pts >= base && a.pts <= last) selectedAudio.add(a);
+        return mux(cr, f, af, selected, selectedAudio);
     }
 
-    private Uri mux(ContentResolver cr, MediaFormat f, List<Gop> gops) throws Exception {
+    private Uri mux(ContentResolver cr, MediaFormat f, MediaFormat af, List<Gop> gops, List<Au> audio) throws Exception {
         String name = "Replay_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4";
         ContentValues v = new ContentValues();
         v.put(MediaStore.Video.Media.DISPLAY_NAME, name);
@@ -183,12 +162,13 @@ final class RingBuffer {
             try (ParcelFileDescriptor pfd = cr.openFileDescriptor(u, "rw")) {
                 MediaMuxer m = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 int tr = m.addTrack(f);
+                boolean withAudio = af != null && !audio.isEmpty();
+                int at = withAudio ? m.addTrack(af) : -1;
                 m.start();
                 long base = gops.get(0).start;
                 MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
                 for (Gop g : gops) {
-                    byte[] d = g.bytes();
-                    ByteBuffer bb = ByteBuffer.wrap(d);
+                    ByteBuffer bb = ByteBuffer.wrap(g.data);
                     int off = 0;
                     for (int k = 0; k < g.n; k++) {
                         bi.set(off, g.sz[k], g.pts[k] - base,
@@ -196,6 +176,11 @@ final class RingBuffer {
                         m.writeSampleData(tr, bb, bi);
                         off += g.sz[k];
                     }
+                }
+                if (withAudio) for (Au a : audio) {
+                    if (a.pts < base) continue;
+                    bi.set(0, a.d.length, a.pts - base, 0);
+                    m.writeSampleData(at, ByteBuffer.wrap(a.d), bi);
                 }
                 m.stop();
                 m.release();
