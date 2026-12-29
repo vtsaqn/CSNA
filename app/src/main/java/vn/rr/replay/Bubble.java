@@ -31,6 +31,7 @@ final class Bubble {
         int buf = Prefs.buf(s);
         add("15s", 0xCC1565C0, () -> svc.save(15));
         if (buf >= 30) add("30s", 0xCC2E7D32, () -> svc.save(30));
+        if (buf >= 60) add("60s", 0xCC6A1B9A, () -> svc.save(60));
         add("■", 0xCC424242, () -> svc.stopSelf());
         root.addView(dot);
         root.addView(menu);

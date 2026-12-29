@@ -38,6 +38,7 @@ public class ReplayService extends Service {
     private Encoder enc;
     private AudioCap audio;
     private Bubble bubble;
+    static volatile ReplayService inst;
     private CodecUtil.Item item;
     private int fps, bitrate, scale, dpi, longSide, shortSide;
     private boolean land;
@@ -97,9 +98,11 @@ public class ReplayService extends Service {
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, enc.surface, null, null);
             if (audioMode != 0) {
                 try {
-                    CodecUtil.Item ai = CodecUtil.find(CodecUtil.audioList(), Prefs.acodec(this));
-                    if (ai == null) ai = CodecUtil.audioList().get(0);
-                    audio = new AudioCap(mp, audioMode, ai, Prefs.abr(this), rb);
+                    java.util.List<CodecUtil.Item> cands = new java.util.ArrayList<>(CodecUtil.audioList());
+                    CodecUtil.Item pick = CodecUtil.find(cands, Prefs.acodec(this));
+                    if (pick != null) { cands.remove(pick); cands.add(0, pick); }
+                    audio = new AudioCap(mp, audioMode, cands, Prefs.abr(this), rb);
+                    toast("Âm thanh: " + audio.used.label);
                 } catch (Exception e) {
                     audio = null;
                     toast("Không ghi được âm thanh: " + e.getMessage());
@@ -111,6 +114,7 @@ public class ReplayService extends Service {
             return;
         }
         running = true;
+        inst = this;
         if (Prefs.bubble(this) && Settings.canDrawOverlays(this)) {
             bubble = new Bubble(this);
             bubble.show();
@@ -187,16 +191,17 @@ public class ReplayService extends Service {
         Notification.Builder b = new Notification.Builder(this, "rr")
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle("ReplayRec đang ghi hồi tưởng")
-                .setContentText("Giữ 30s gần nhất trong RAM" + (Prefs.audio(this) == 0 ? "" : " + âm thanh"))
+                .setContentText("Giữ 60s gần nhất trong RAM" + (Prefs.audio(this) == 0 ? "" : " + âm thanh"))
                 .setOngoing(true)
-                .addAction(act("Lưu 15s", A_SAVE, 15, 1));
-        if (Prefs.buf(this) >= 30) b.addAction(act("Lưu 30s", A_SAVE, 30, 2));
+                .addAction(act("Lưu 30s", A_SAVE, 30, 1));
+        if (Prefs.buf(this) >= 60) b.addAction(act("Lưu 60s", A_SAVE, 60, 2));
         b.addAction(act("Dừng", A_STOP, 0, 3));
         return b.build();
     }
 
     @Override public void onDestroy() {
         running = false;
+        inst = null;
         if (bubble != null) bubble.hide();
         if (wh != null) wh.removeCallbacksAndMessages(null);
         try { if (vd != null) vd.release(); } catch (Exception ignored) { }

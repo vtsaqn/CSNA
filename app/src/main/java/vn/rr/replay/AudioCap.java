@@ -16,12 +16,13 @@ final class AudioCap {
     private static final int RATE = 48000;
     private final AudioRecord rec;
     private final MediaCodec enc;
+    final CodecUtil.Item used;
     private final Thread t;
     private volatile boolean run = true;
 
     /** mode: 1 = tiếng trong máy, 2 = micro. */
 
-    AudioCap(MediaProjection mp, int mode, CodecUtil.Item it, int kbps, RingBuffer rb) throws Exception {
+    AudioCap(MediaProjection mp, int mode, java.util.List<CodecUtil.Item> cands, int kbps, RingBuffer rb) throws Exception {
         final int ch = mode == 1 ? 2 : 1;
         int mask = ch == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
         AudioFormat af = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -44,9 +45,30 @@ final class AudioCap {
         f.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
         f.setInteger(MediaFormat.KEY_BIT_RATE, kbps * 1000);
         f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384);
-        enc = MediaCodec.createByCodecName(it.name);
-        enc.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        enc.start();
+        // Thử lần lượt từng bộ mã hóa (phần cũ/HW trước), lỗi thì sang cái kế tiếp.
+        MediaCodec e = null;
+        CodecUtil.Item ok = null;
+        Exception last = null;
+        for (CodecUtil.Item it : cands) {
+            MediaCodec c = null;
+            try {
+                c = MediaCodec.createByCodecName(it.name);
+                c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                c.start();
+                e = c;
+                ok = it;
+                break;
+            } catch (Exception x) {
+                last = x;
+                if (c != null) try { c.release(); } catch (Exception ignored) { }
+            }
+        }
+        if (e == null) {
+            rec.release();
+            throw last != null ? last : new IllegalStateException("Không có bộ mã hóa AAC");
+        }
+        enc = e;
+        used = ok;
         rec.startRecording();
         t = new Thread(() -> loop(ch, rb), "audio");
         t.start();

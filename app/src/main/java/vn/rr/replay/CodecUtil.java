@@ -52,7 +52,7 @@ final class CodecUtil {
     /** Bộ mã hóa AAC, phần cứng xếp trước. */
     static List<Item> audioList() {
         ArrayList<Item> out = new ArrayList<>();
-        for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+        for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos()) {
             if (!i.isEncoder()) continue;
             for (String t : i.getSupportedTypes()) {
                 if (!t.equals("audio/mp4a-latm")) continue;
@@ -60,7 +60,7 @@ final class CodecUtil {
                 it.name = i.getName();
                 it.mime = t;
                 it.info = i;
-                it.hw = i.isHardwareAccelerated() && !i.isSoftwareOnly();
+                it.hw = (i.isHardwareAccelerated() && !i.isSoftwareOnly()) || it.name.contains(".hw.");
                 it.label = (it.hw ? "[HW] " : "[SW] ") + "AAC-LC · " + it.name;
                 out.add(it);
             }

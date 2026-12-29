@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Bộ đệm vòng chỉ nằm trong RAM, giữ 30 giây gần nhất của hình (chia theo GOP) và tiếng.
+ * Bộ đệm vòng chỉ nằm trong RAM, giữ 60 giây gần nhất của hình (chia theo GOP) và tiếng.
  * Phần cũ hơn bị xóa hẳn, không ghi xuống bộ nhớ.
  */
 final class RingBuffer {
@@ -68,7 +68,7 @@ final class RingBuffer {
         Au(byte[] d, long pts) { this.d = d; this.pts = pts; }
     }
 
-    static final long KEEP_US = 30_000_000L;
+    static final long KEEP_US = 60_000_000L;
 
     private final ArrayList<Gop> q = new ArrayList<>();
     private final ArrayList<Au> aq = new ArrayList<>();

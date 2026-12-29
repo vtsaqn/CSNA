@@ -24,7 +24,7 @@ import java.util.function.IntConsumer;
 
 public class ReplayActivity extends Activity {
     static final int[] SCALE = {100, 75, 50, 33}, FPS = {15, 24, 30, 60},
-            MBPS = {1, 2, 3, 4, 6, 8, 12, 16, 24}, ABR = {64, 96, 128, 192}, DEFS = {0, 15, 30};
+            MBPS = {1, 2, 3, 4, 6, 8, 12, 16, 24}, ABR = {64, 96, 128, 192}, DEFS = {0, 15, 30, 60};
 
     private List<CodecUtil.Item> codecs;
     private Button btn;
@@ -70,6 +70,7 @@ public class ReplayActivity extends Activity {
         }));
         r.addView(button("3. (Tuỳ chọn) Cấp quyền qua Shizuku", v -> shizuku()));
         r.addView(shz);
+        r.addView(button("4. Bật nhấn âm lượng 3 lần (Trợ năng)", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
 
         String[] cl = new String[codecs.size()];
         int cs = 0;
@@ -86,8 +87,10 @@ public class ReplayActivity extends Activity {
 
         spinner(r, "Nút nổi", new String[]{"Hiện nút nổi", "Ẩn nút nổi (lưu bằng thông báo)"},
                 Prefs.bubble(this) ? 0 : 1, i -> Prefs.put(this, "bubble", i == 0 ? 1 : 0));
-        spinner(r, "Khi chạm nút nổi", new String[]{"Hỏi mỗi lần", "Lưu 15s ngay", "Lưu 30s ngay"},
+        spinner(r, "Khi chạm nút nổi", new String[]{"Hỏi mỗi lần", "Lưu 15s ngay", "Lưu 30s ngay", "Lưu 60s ngay"},
                 idx(DEFS, Prefs.defSec(this)), i -> Prefs.put(this, "defsec", DEFS[i]));
+        spinner(r, "Nhấn giảm âm lượng 3 lần để lưu", new String[]{"Tắt", "Bật"},
+                Prefs.volSave(this) ? 1 : 0, i -> Prefs.put(this, "volsave", i));
         spinner(r, "Âm thanh", new String[]{"Tắt", "Âm thanh trong máy", "Micro"}, Prefs.audio(this), i -> {
             Prefs.put(this, "audio", i);
             if (i != 0 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
@@ -111,7 +114,7 @@ public class ReplayActivity extends Activity {
         btn = button("", v -> toggle());
         r.addView(btn);
         TextView n = new TextView(this);
-        n.setText("Video lưu tại Movies/ReplayRec. Quá 30s thì phần cũ bị xóa. Đổi cài đặt xong cần Dừng rồi Bắt đầu lại.");
+        n.setText("Video lưu tại Movies/ReplayRec. Quá 60s thì phần cũ bị xóa. Đổi cài đặt xong cần Dừng rồi Bắt đầu lại.");
         r.addView(n);
 
         Sh.listen(this::grantThread);
@@ -145,8 +148,8 @@ public class ReplayActivity extends Activity {
 
     private void upd() {
         int mb = Prefs.mbps(this);
-        double est = (mb + (Prefs.audio(this) == 0 ? 0 : Prefs.abr(this) / 1000.0)) * 31 / 8.0;
-        info.setText(String.format("Giữ 30s gần nhất, chỉ trong RAM: ≈ %.0f MB", est));
+        double est = (mb + (Prefs.audio(this) == 0 ? 0 : Prefs.abr(this) / 1000.0)) * 61 / 8.0;
+        info.setText(String.format("Giữ 60s gần nhất, chỉ trong RAM: ≈ %.0f MB", est));
         btn.setText(ReplayService.running ? "Dừng ghi" : "Bắt đầu ghi");
         shz.setText(Sh.alive() ? (Sh.granted() ? "Shizuku: sẵn sàng" : "Shizuku: chạy, chưa cấp quyền cho app")
                 : "Shizuku: chưa chạy");
