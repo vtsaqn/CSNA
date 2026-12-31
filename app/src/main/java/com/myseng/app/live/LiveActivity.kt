@@ -874,10 +874,15 @@ private fun SourcesTab(
                 itemsIndexed(displayLayers, key = { _, item -> item.id }) { idx, layer ->
                     val status = if (layer.type.isVideoStream) statuses[layer.id] ?: SourceStatus.IDLE else null
                     val selected = layer.id == selectedId
-                    ElevatedCard(
+                    OutlinedCard(
                         onClick = { onSelect(layer.id) },
                         modifier = Modifier.fillMaxWidth(),
-                        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
+                        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        else CardDefaults.outlinedCardBorder(),
+                        colors = CardDefaults.outlinedCardColors(
+                            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow
+                        )
                     ) {
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {

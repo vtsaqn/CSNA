@@ -139,7 +139,6 @@ class StreamVideoSource(
                 return DefaultAudioSink.Builder(context)
                     .setAudioProcessors(arrayOf<AudioProcessor>(teeProcessor))
                     .setEnableFloatOutput(false)
-                    .setEnableAudioOutputPlaybackParameters(false)
                     .build()
             }
         }.setEnableDecoderFallback(true)
