@@ -16,6 +16,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -23,7 +24,7 @@ import java.util.List;
 import java.util.function.IntConsumer;
 
 public class ReplayActivity extends Activity {
-    static final int[] SCALE = {100, 75, 50, 33}, FPS = {15, 24, 30, 60},
+    static final int[] FPS = {15, 24, 30, 60},
             MBPS = {1, 2, 3, 4, 6, 8, 12, 16, 24}, ABR = {64, 96, 128, 192}, DEFS = {0, 15, 30, 60};
 
     private List<CodecUtil.Item> codecs;
@@ -81,7 +82,7 @@ public class ReplayActivity extends Activity {
             if (codecs.get(i) == cur) cs = i;
         }
         spinner(r, "Codec (HW xếp trước)", cl, cs, i -> getSharedPreferences("cfg", 0).edit().putString("codec", codecs.get(i).name).apply());
-        spinner(r, "Độ phân giải (so với màn hình)", strs(SCALE, "%"), idx(SCALE, Prefs.scale(this)), i -> Prefs.put(this, "scale", SCALE[i]));
+        slider(r, "Độ phân giải (so với màn hình)", Prefs.scale(this), v -> Prefs.put(this, "scale", v));
         spinner(r, "Frame rate", strs(FPS, " fps"), idx(FPS, Prefs.fps(this)), i -> Prefs.put(this, "fps", FPS[i]));
         spinner(r, "Bitrate", strs(MBPS, " Mbps"), idx(MBPS, Prefs.mbps(this)), i -> Prefs.put(this, "mbps", MBPS[i]));
 
@@ -127,6 +128,23 @@ public class ReplayActivity extends Activity {
         x.setAllCaps(false);
         x.setOnClickListener(l);
         return x;
+    }
+
+    /** Thanh trượt 1–100%. */
+    private void slider(LinearLayout r, String label, int value, IntConsumer cb) {
+        TextView l = new TextView(this);
+        l.setPadding(0, dp(12), 0, 0);
+        l.setText(label + ": " + value + "%");
+        r.addView(l);
+        SeekBar s = new SeekBar(this);
+        s.setMax(99);
+        s.setProgress(Math.max(1, Math.min(100, value)) - 1);
+        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar b, int p, boolean user) { l.setText(label + ": " + (p + 1) + "%"); }
+            @Override public void onStartTrackingTouch(SeekBar b) { }
+            @Override public void onStopTrackingTouch(SeekBar b) { cb.accept(b.getProgress() + 1); upd(); }
+        });
+        r.addView(s);
     }
 
     private void spinner(LinearLayout r, String label, String[] items, int sel, IntConsumer cb) {

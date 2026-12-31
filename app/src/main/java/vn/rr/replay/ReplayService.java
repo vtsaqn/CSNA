@@ -134,6 +134,8 @@ public class ReplayService extends Service {
             if (vc.isSizeSupported(w, h) && vc.areSizeAndRateSupported(w, h, fps)) break;
             s *= 0.9;
         }
+        w = Math.max(w, align(vc.getSupportedWidths().getLower()));
+        h = Math.max(h, align(vc.getSupportedHeights().getLower())); // phần trăm quá nhỏ thì nâng lên mức codec hỗ trợ
         return new int[]{w, h};
     }
 
