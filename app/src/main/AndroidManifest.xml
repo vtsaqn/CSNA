@@ -7,7 +7,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <application android:label="MySeng" android:icon="@drawable/ic_app"
+        android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name=".HomeActivity" android:exported="true">
             <intent-filter>
@@ -24,6 +26,11 @@
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
         <service android:name="vn.rr.replay.StreamService" android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
+        <activity android:name="com.myseng.app.live.LiveActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+        <service android:name="com.myseng.app.live.LiveService" android:exported="false"
+            android:foregroundServiceType="mediaPlayback|mediaProjection|microphone" />
         <service android:name="vn.rr.replay.KeyService" android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

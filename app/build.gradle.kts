@@ -10,8 +10,8 @@ android {
         applicationId = "com.myseng.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.4"
+        versionCode = 10
+        versionName = "2.5"
     }
     buildFeatures { compose = true; aidl = true }
     compileOptions {
@@ -27,4 +27,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.5.1")
 }

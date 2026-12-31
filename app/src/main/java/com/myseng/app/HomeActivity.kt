@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.myseng.app.live.LiveActivity
 import vn.rr.replay.ReplayActivity
 import vn.rr.replay.ReplayService
 import vn.rr.replay.StreamActivity
@@ -49,6 +50,11 @@ class HomeActivity : ComponentActivity() {
                         Mode("Phát luồng màn hình", "MPEG-TS qua mạng cho ffmpeg / VLC") {
                             stopService(Intent(this@HomeActivity, ReplayService::class.java))
                             startActivity(Intent(this@HomeActivity, StreamActivity::class.java))
+                        }
+                        Mode("Studio Live (OBS)", "Đa luồng RTSP/HLS/TS, lớp phủ, kéo thả, RTMP") {
+                            stopService(Intent(this@HomeActivity, ReplayService::class.java))
+                            stopService(Intent(this@HomeActivity, StreamService::class.java))
+                            startActivity(Intent(this@HomeActivity, LiveActivity::class.java))
                         }
                     }
                 }
