@@ -15,6 +15,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import vn.rr.replay.ReplayActivity
 import vn.rr.replay.ReplayService
+import vn.rr.replay.StreamActivity
+import vn.rr.replay.StreamService
 
 /** Màn hình chọn chế độ. Chỉ phần được chọn mới chạy. */
 class HomeActivity : ComponentActivity() {
@@ -37,10 +39,16 @@ class HomeActivity : ComponentActivity() {
                         Mode("Tối ưu hiệu năng", "ANGLE, game mode, fixed performance") {
                             // Dừng hẳn việc ghi, bộ đệm và bong bóng.
                             stopService(Intent(this@HomeActivity, ReplayService::class.java))
+                            stopService(Intent(this@HomeActivity, StreamService::class.java))
                             startActivity(Intent(this@HomeActivity, MainActivity::class.java))
                         }
                         Mode("Ghi hồi tưởng", "Lưu lại 15s hoặc 30s trước lúc bấm") {
+                            stopService(Intent(this@HomeActivity, StreamService::class.java))
                             startActivity(Intent(this@HomeActivity, ReplayActivity::class.java))
+                        }
+                        Mode("Phát luồng màn hình", "MPEG-TS qua mạng cho ffmpeg / VLC") {
+                            stopService(Intent(this@HomeActivity, ReplayService::class.java))
+                            startActivity(Intent(this@HomeActivity, StreamActivity::class.java))
                         }
                     }
                 }

@@ -15,7 +15,7 @@ final class Encoder {
     final Surface surface;
     private final HandlerThread ht;
 
-    Encoder(CodecUtil.Item it, int w, int h, int fps, int bitrate, RingBuffer rb) throws IOException {
+    Encoder(CodecUtil.Item it, int w, int h, int fps, int bitrate, Sink rb) throws IOException {
         MediaCodecInfo.CodecCapabilities caps = it.info.getCapabilitiesForType(it.mime);
         MediaFormat f = MediaFormat.createVideoFormat(it.mime, w, h);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);

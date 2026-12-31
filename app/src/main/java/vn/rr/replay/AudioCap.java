@@ -22,7 +22,7 @@ final class AudioCap {
 
     /** mode: 1 = tiếng trong máy, 2 = micro. */
 
-    AudioCap(MediaProjection mp, int mode, java.util.List<CodecUtil.Item> cands, int kbps, RingBuffer rb) throws Exception {
+    AudioCap(MediaProjection mp, int mode, java.util.List<CodecUtil.Item> cands, int kbps, Sink rb) throws Exception {
         final int ch = mode == 1 ? 2 : 1;
         int mask = ch == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
         AudioFormat af = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -74,7 +74,7 @@ final class AudioCap {
         t.start();
     }
 
-    private void loop(int ch, RingBuffer rb) {
+    private void loop(int ch, Sink rb) {
         MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
         long frames = 0, t0 = -1;
         try {

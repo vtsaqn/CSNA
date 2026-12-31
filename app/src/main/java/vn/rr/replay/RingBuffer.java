@@ -22,7 +22,7 @@ import java.util.Locale;
  * Bộ đệm vòng chỉ nằm trong RAM, giữ 60 giây gần nhất của hình (chia theo GOP) và tiếng.
  * Phần cũ hơn bị xóa hẳn, không ghi xuống bộ nhớ.
  */
-final class RingBuffer {
+final class RingBuffer implements Sink {
     static final class Gop {
         byte[] data = new byte[128 * 1024];
         int len, n;
@@ -76,11 +76,11 @@ final class RingBuffer {
     private MediaFormat fmt, afmt;
     private long lastPts;
 
-    synchronized void setFormat(MediaFormat f) { fmt = f; }
+    @Override public synchronized void setFormat(MediaFormat f) { fmt = f; }
 
-    synchronized void setAudioFormat(MediaFormat f) { afmt = f; }
+    @Override public synchronized void setAudioFormat(MediaFormat f) { afmt = f; }
 
-    synchronized void onFrame(ByteBuffer b, MediaCodec.BufferInfo i) {
+    @Override public synchronized void onFrame(ByteBuffer b, MediaCodec.BufferInfo i) {
         if ((i.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 || i.size <= 0) return;
         boolean key = (i.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
         if (key && cur != null && cur.n > 0) {
@@ -98,7 +98,7 @@ final class RingBuffer {
         lastPts = i.presentationTimeUs;
     }
 
-    synchronized void onAudio(ByteBuffer b, MediaCodec.BufferInfo i) {
+    @Override public synchronized void onAudio(ByteBuffer b, MediaCodec.BufferInfo i) {
         if ((i.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 || i.size <= 0) return;
         byte[] d = new byte[i.size];
         b.position(i.offset);
