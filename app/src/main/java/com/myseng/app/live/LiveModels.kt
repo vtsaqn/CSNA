@@ -131,6 +131,7 @@ data class LiveConfig(
     val rtmpUrl: String = "",
     val rtmpKey: String = "",
     val tsPort: Int = 8080,
+    val tsLatencyLevel: Int = TsLatency.DEFAULT_LEVEL,
     val autoReconnect: Boolean = true
 ) {
     fun fullRtmpUrl(): String {
@@ -163,6 +164,7 @@ data class LiveConfig(
         put("rtmpUrl", rtmpUrl)
         put("rtmpKey", rtmpKey)
         put("tsPort", tsPort)
+        put("tsLatencyLevel", tsLatencyLevel)
         put("autoReconnect", autoReconnect)
     }
 
@@ -189,6 +191,7 @@ data class LiveConfig(
             rtmpUrl = o.optString("rtmpUrl", ""),
             rtmpKey = o.optString("rtmpKey", ""),
             tsPort = o.optInt("tsPort", 8080).coerceIn(1024, 65535),
+            tsLatencyLevel = o.optInt("tsLatencyLevel", TsLatency.DEFAULT_LEVEL).coerceIn(0, TsLatency.PROFILES.lastIndex),
             autoReconnect = o.optBoolean("autoReconnect", true)
         )
     }

@@ -23,7 +23,8 @@ import java.util.concurrent.LinkedBlockingQueue
 class LiveTsServer(
     private val port: Int,
     private val hevc: Boolean,
-    hasAudio: Boolean
+    hasAudio: Boolean,
+    private val queueMax: Int = 240
 ) {
     private val clients = CopyOnWriteArrayList<Client>()
     private val mux = MpegTsMux(hevc, hasAudio)
@@ -110,7 +111,7 @@ class LiveTsServer(
     }
 
     private inner class Client(private val s: Socket) : Thread("live-ts-client") {
-        private val q = LinkedBlockingQueue<ByteArray>(350)
+        private val q = LinkedBlockingQueue<ByteArray>(queueMax.coerceAtLeast(25))
         @Volatile
         private var started = false
 
@@ -146,7 +147,12 @@ class LiveTsServer(
                 val out = s.getOutputStream()
                 if (isHttp) {
                     out.write(
-                        "HTTP/1.0 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+                        ("HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: video/mp2t\r\n" +
+                            "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+                            "Pragma: no-cache\r\n" +
+                            "X-Accel-Buffering: no\r\n" +
+                            "Connection: close\r\n\r\n")
                             .toByteArray(Charsets.ISO_8859_1)
                     )
                 }

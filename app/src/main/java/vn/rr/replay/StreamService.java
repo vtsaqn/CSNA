@@ -20,6 +20,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.widget.Toast;
+import com.myseng.app.live.CloudflareTunnel;
+import com.myseng.app.live.TsLatency;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -110,8 +112,10 @@ public class StreamService extends Service {
             }
             w = Math.max(w, al(vc.getSupportedWidths().getLower()));
             h = Math.max(h, al(vc.getSupportedHeights().getLower())); // phần trăm quá nhỏ thì nâng lên mức codec hỗ trợ
-            hub = new StreamHub(PORT, item.mime.equals("video/hevc"), audioMode != 0);
-            enc = new Encoder(item, w, h, fps, Prefs.mbps(this) * 1_000_000, hub);
+            TsLatency.Profile lat = TsLatency.get(TsLatency.loadLevel(this));
+            hub = new StreamHub(PORT, item.mime.equals("video/hevc"), audioMode != 0, lat.getQueueMax());
+            enc = new Encoder(item, w, h, fps, Prefs.mbps(this) * 1_000_000, hub,
+                    lat.getIFrameSec(), lat.getRepeatUs(), lat.getLowLatencyHint());
             enc.start();
             vd = mp.createVirtualDisplay("st", w, h, getResources().getDisplayMetrics().densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, enc.surface, null, null);
@@ -129,6 +133,9 @@ public class StreamService extends Service {
             }
             hub.listen();
             hubRef = hub;
+            if (CloudflareTunnel.loadConfig(this).getEnabled()) {
+                CloudflareTunnel.start(this, "screen_stream");
+            }
         } catch (Exception e) {
             toast("Không khởi động được: " + e.getMessage());
             stopSelf();
@@ -158,6 +165,7 @@ public class StreamService extends Service {
     @Override public void onDestroy() {
         running = false;
         hubRef = null;
+        CloudflareTunnel.stopIfOwner("screen_stream");
         if (hub != null) hub.close();
         try { if (vd != null) vd.release(); } catch (Exception ignored) { }
         if (audio != null) audio.stop();

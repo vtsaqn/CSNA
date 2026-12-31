@@ -10,6 +10,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <application android:label="MySeng" android:icon="@drawable/ic_app"
         android:usesCleartextTraffic="true"
+        android:extractNativeLibs="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name=".HomeActivity" android:exported="true">
             <intent-filter>

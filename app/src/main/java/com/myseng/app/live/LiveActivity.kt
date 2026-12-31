@@ -1190,12 +1190,40 @@ private fun SettingsTab(
             ) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Địa chỉ luồng (chạm để sao chép)", style = MaterialTheme.typography.labelSmall)
+                        Text("Địa chỉ LAN (chạm để sao chép)", style = MaterialTheme.typography.labelSmall)
                         Text(tsUrl, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                     }
                     Text("Copy", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
+
+            // Thanh chỉnh chế độ trễ MPEG-TS
+            val latProfile = TsLatency.get(config.tsLatencyLevel)
+            Column {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Chế độ trễ (.ts)", style = MaterialTheme.typography.labelLarge)
+                    Text(latProfile.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    value = config.tsLatencyLevel.toFloat(),
+                    onValueChange = { v ->
+                        val lvl = v.roundToInt().coerceIn(0, TsLatency.PROFILES.lastIndex)
+                        if (lvl != config.tsLatencyLevel) {
+                            onUpdateConfig(config.copy(tsLatencyLevel = lvl))
+                        }
+                    },
+                    valueRange = 0f..TsLatency.PROFILES.lastIndex.toFloat(),
+                    steps = TsLatency.PROFILES.lastIndex - 1
+                )
+                Text(
+                    latProfile.desc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Cloudflare Tunnel (mở port ra ngoài với tên miền riêng)
+            CloudflareTunnelCard(tsPort = config.tsPort)
         }
 
         HorizontalDivider()
@@ -1557,6 +1585,156 @@ private fun ColorRow(colors: List<Int>, selected: Int, onPick: (Int) -> Unit) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CloudflareTunnelCard(tsPort: Int) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val tunnelState by CloudflareTunnel.stateFlow.collectAsState()
+    var cfCfg by remember { mutableStateOf(CloudflareTunnel.loadConfig(context)) }
+    var showToken by remember { mutableStateOf(false) }
+    val hasBin = remember { CloudflareTunnel.isBinaryAvailable(context) }
+
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Cloudflare Tunnel", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Mở cổng $tsPort ra ${cfCfg.cleanDomain()}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = cfCfg.enabled,
+                    onCheckedChange = { on ->
+                        cfCfg = cfCfg.copy(enabled = on)
+                        CloudflareTunnel.saveConfig(context, cfCfg)
+                    }
+                )
+            }
+
+            OutlinedTextField(
+                value = cfCfg.domain,
+                onValueChange = { d ->
+                    cfCfg = cfCfg.copy(domain = d)
+                    CloudflareTunnel.saveConfig(context, cfCfg)
+                },
+                label = { Text("Tên miền (Public Hostname)") },
+                placeholder = { Text(CloudflareTunnel.DEFAULT_DOMAIN) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = cfCfg.token,
+                onValueChange = { t ->
+                    cfCfg = cfCfg.copy(token = t)
+                    CloudflareTunnel.saveConfig(context, cfCfg)
+                },
+                label = { Text("Tunnel Token (tự lọc --token)") },
+                placeholder = { Text("eyJhIjoi...") },
+                singleLine = true,
+                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton(onClick = { showToken = !showToken }) {
+                        Text(if (showToken) "Ẩn" else "Hiện")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Giao thức:", style = MaterialTheme.typography.labelMedium)
+                CloudflareTunnel.PROTOCOLS.forEach { p ->
+                    FilterChip(
+                        selected = cfCfg.protocol == p,
+                        onClick = {
+                            cfCfg = cfCfg.copy(protocol = p)
+                            CloudflareTunnel.saveConfig(context, cfCfg)
+                        },
+                        label = { Text(p) }
+                    )
+                }
+            }
+
+            val pubUrl = cfCfg.publicTsUrl()
+            OutlinedCard(
+                onClick = { clipboard.setText(AnnotatedString(pubUrl)) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("URL ngoài mạng (chạm để sao chép)", style = MaterialTheme.typography.labelSmall)
+                        Text(pubUrl, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("Copy", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when (tunnelState.status) {
+                                CloudflareTunnel.Status.CONNECTED -> Color(0xFF00C853)
+                                CloudflareTunnel.Status.CONNECTING -> Color(0xFFFFAB00)
+                                CloudflareTunnel.Status.ERROR -> Color(0xFFFF5252)
+                                else -> Color(0xFF9E9E9E)
+                            }
+                        )
+                )
+                Text(
+                    tunnelState.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FilledTonalButton(
+                    onClick = {
+                        if (tunnelState.isRunning) {
+                            CloudflareTunnel.stop()
+                        } else {
+                            CloudflareTunnel.saveConfig(context, cfCfg)
+                            CloudflareTunnel.start(context, "studio_ui")
+                        }
+                    }
+                ) {
+                    Text(if (tunnelState.isRunning) "Tắt" else "Bật")
+                }
+            }
+
+            if (!hasBin) {
+                Text(
+                    "Không tìm thấy libcloudflared.so trên thiết bị (chỉ đóng gói sẵn cho ARM64).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Text(
+                "Cấu hình 1 lần trên Cloudflare Zero Trust → Tunnels → Public Hostname: ${cfCfg.cleanDomain()} → http://localhost:$tsPort",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

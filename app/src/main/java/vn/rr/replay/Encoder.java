@@ -16,19 +16,27 @@ final class Encoder {
     private final HandlerThread ht;
 
     Encoder(CodecUtil.Item it, int w, int h, int fps, int bitrate, Sink rb) throws IOException {
+        this(it, w, h, fps, bitrate, rb, 0.5f, 500_000L, false);
+    }
+
+    Encoder(CodecUtil.Item it, int w, int h, int fps, int bitrate, Sink rb,
+            float iFrameSec, long repeatUs, boolean lowLatency) throws IOException {
         MediaCodecInfo.CodecCapabilities caps = it.info.getCapabilitiesForType(it.mime);
         MediaFormat f = MediaFormat.createVideoFormat(it.mime, w, h);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(MediaFormat.KEY_BIT_RATE, caps.getVideoCapabilities().getBitrateRange().clamp(bitrate));
         f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, 0.5f); // GOP 0.5s: phần dư của clip tối đa 0.5s
+        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameSec);
         boolean cbr = caps.getEncoderCapabilities()
                 .isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
         f.setInteger(MediaFormat.KEY_BITRATE_MODE, cbr
                 ? MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
                 : MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
-        // Màn hình tĩnh vẫn sinh khung lặp 2 lần/giây để mốc thời gian không bị hổng
-        f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000L);
+        f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, repeatUs);
+        if (lowLatency) {
+            f.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            try { f.setInteger(MediaFormat.KEY_LATENCY, 0); } catch (Throwable ignored) { }
+        }
         try { f.setFloat("max-fps-to-encoder", fps); } catch (Throwable ignored) { }
 
         codec = MediaCodec.createByCodecName(it.name);

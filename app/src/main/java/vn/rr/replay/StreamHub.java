@@ -18,16 +18,22 @@ final class StreamHub implements Sink {
     private final ServerSocket ss;
     private final CopyOnWriteArrayList<Client> clients = new CopyOnWriteArrayList<>();
     private final TsMux mux;
+    private final int queueMax;
     private volatile boolean closed;
     private byte[] csd = new byte[0];
     private int rate = 48000, ch = 2;
     private boolean audioReady;
 
     StreamHub(int port, boolean hevc, boolean audio) throws IOException {
+        this(port, hevc, audio, 400);
+    }
+
+    StreamHub(int port, boolean hevc, boolean audio, int queueMax) throws IOException {
         ss = new ServerSocket();
         ss.setReuseAddress(true);
         ss.bind(new InetSocketAddress(port));
         mux = new TsMux(hevc, audio);
+        this.queueMax = Math.max(20, queueMax);
     }
 
     void setHasAudio(boolean v) { mux.setHasAudio(v); }
@@ -91,7 +97,7 @@ final class StreamHub implements Sink {
 
     private final class Client extends Thread {
         private final Socket s;
-        private final LinkedBlockingQueue<byte[]> q = new LinkedBlockingQueue<>(400);
+        private final LinkedBlockingQueue<byte[]> q = new LinkedBlockingQueue<>(queueMax);
         private volatile boolean started;
 
         Client(Socket s) { super("client"); this.s = s; }
@@ -121,7 +127,12 @@ final class StreamHub implements Sink {
                 } catch (SocketTimeoutException ignored) { } // kết nối TCP thô, không có yêu cầu HTTP
                 s.setSoTimeout(0);
                 OutputStream out = s.getOutputStream();
-                if (http) out.write("HTTP/1.0 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-cache\r\n\r\n".getBytes("ISO-8859-1"));
+                if (http) out.write(("HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: video/mp2t\r\n"
+                        + "Cache-Control: no-cache, no-store, must-revalidate\r\n"
+                        + "Pragma: no-cache\r\n"
+                        + "X-Accel-Buffering: no\r\n"
+                        + "Connection: close\r\n\r\n").getBytes("ISO-8859-1"));
                 if (closed) return;
                 clients.add(this);
                 if (closed) return;

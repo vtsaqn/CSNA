@@ -360,6 +360,8 @@ class LiveService : Service() {
         rtmpPublisher?.stop()
         rtmpPublisher = null
 
+        CloudflareTunnel.stopIfOwner("studio_live")
+
         tsServer?.close()
         tsServer = null
 
@@ -424,10 +426,14 @@ class LiveService : Service() {
                 setupMediaProjection(rc, data)
             }
 
+            val lat = TsLatency.get(cfg.tsLatencyLevel)
             if (wantTs) {
-                val ts = LiveTsServer(cfg.tsPort, picked.isHevc, cfg.audioMode != AudioSourceMode.NONE)
+                val ts = LiveTsServer(cfg.tsPort, picked.isHevc, cfg.audioMode != AudioSourceMode.NONE, lat.queueMax)
                 ts.start()
                 tsServer = ts
+                if (CloudflareTunnel.loadConfig(this).enabled) {
+                    CloudflareTunnel.start(this, "studio_live")
+                }
             }
 
             if (wantRtmp && rtmpFull.isNotBlank()) {
@@ -453,7 +459,7 @@ class LiveService : Service() {
                 rtmpPublisher = pub
             }
 
-            val encSurface = setupVideoEncoder(picked, w, h, cfg)
+            val encSurface = setupVideoEncoder(picked, w, h, cfg, wantTs)
             val surfLatch = CountDownLatch(1)
             glHandler?.post {
                 compositor.setEncoderSurface(encSurface, w, h)
@@ -505,21 +511,29 @@ class LiveService : Service() {
         }
     }
 
-    private fun setupVideoEncoder(option: CodecOption, w: Int, h: Int, cfg: LiveConfig): Surface {
+    private fun setupVideoEncoder(option: CodecOption, w: Int, h: Int, cfg: LiveConfig, wantTs: Boolean): Surface {
         val caps = option.info.getCapabilitiesForType(option.mime)
         val clampedBps = caps.videoCapabilities.bitrateRange.clamp(cfg.videoBitrateKbps * 1000)
+        val lat = TsLatency.get(cfg.tsLatencyLevel)
         val format = MediaFormat.createVideoFormat(option.mime, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, clampedBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps)
-            setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, cfg.keyframeIntervalSec)
+            setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, if (wantTs) lat.iFrameSec else cfg.keyframeIntervalSec)
             val cbr = caps.encoderCapabilities.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             setInteger(
                 MediaFormat.KEY_BITRATE_MODE,
                 if (cbr) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
                 else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
             )
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L / cfg.fps.coerceAtLeast(10))
+            setLong(
+                MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,
+                if (wantTs) lat.repeatUs else (1_000_000L / cfg.fps.coerceAtLeast(10))
+            )
+            if (wantTs && lat.lowLatencyHint) {
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                runCatching { setInteger(MediaFormat.KEY_LATENCY, 0) }
+            }
         }
         val codec = MediaCodec.createByCodecName(option.name)
         val ht = HandlerThread("live-venc").also { it.start() }
