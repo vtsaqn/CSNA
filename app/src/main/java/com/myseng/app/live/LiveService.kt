@@ -432,7 +432,7 @@ class LiveService : Service() {
                 ts.start()
                 tsServer = ts
                 if (CloudflareTunnel.loadConfig(this).enabled) {
-                    CloudflareTunnel.start(this, "studio_live")
+                    CloudflareTunnel.start(this, "studio_live", cfg.tsPort)
                 }
             }
 

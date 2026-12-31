@@ -26,11 +26,11 @@ import com.myseng.app.live.TsLatency;
 import java.util.List;
 
 public class StreamActivity extends Activity {
-    private TextView info, latTitle, latDesc, cfStatus, cfUrlText;
+    private TextView info, latTitle, latDesc, cfStatus, cfUrlText, domLabel, tokLabel, cfHint;
     private Button btn, cfToggleBtn;
     private CheckBox cfEnable;
     private EditText cfDomain, cfToken;
-    private Spinner cfProto;
+    private Spinner cfProto, cfMode;
 
     private final CloudflareTunnel.Listener tunnelListener = state -> updTunnel(state);
 
@@ -110,7 +110,31 @@ public class StreamActivity extends Activity {
         cfEnable.setOnCheckedChangeListener((cb, chk) -> CloudflareTunnel.saveEnabled(this, chk));
         r.addView(cfEnable);
 
-        TextView domLabel = new TextView(this);
+        TextView modeLabel = new TextView(this);
+        modeLabel.setText("Chế độ Tunnel:");
+        r.addView(modeLabel);
+
+        cfMode = new Spinner(this);
+        String[] modeNames = {"Quick Tunnel (không cần tài khoản)", "Token (Zero Trust)"};
+        cfMode.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, modeNames));
+        cfMode.setSelection(cfCfg.isQuick() ? 0 : 1);
+        cfMode.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> av, View v, int pos, long id) {
+                boolean quickNow = pos == 0;
+                if (quickNow != CloudflareTunnel.loadConfig(StreamActivity.this).isQuick()) {
+                    if (CloudflareTunnel.isRunning()) CloudflareTunnel.stop();
+                    CloudflareTunnel.saveMode(StreamActivity.this,
+                            quickNow ? CloudflareTunnel.MODE_QUICK : CloudflareTunnel.MODE_TOKEN);
+                }
+                updModeUi();
+                updTunnel(CloudflareTunnel.currentState());
+            }
+            @Override public void onNothingSelected(AdapterView<?> av) { }
+        });
+        r.addView(cfMode);
+
+        domLabel = new TextView(this);
         domLabel.setText("Tên miền Public Hostname:");
         r.addView(domLabel);
         cfDomain = new EditText(this);
@@ -125,7 +149,7 @@ public class StreamActivity extends Activity {
         });
         r.addView(cfDomain);
 
-        TextView tokLabel = new TextView(this);
+        tokLabel = new TextView(this);
         tokLabel.setText("Cloudflare Tunnel Token (tự lọc --token nếu dán cả lệnh):");
         r.addView(tokLabel);
         cfToken = new EditText(this);
@@ -181,12 +205,11 @@ public class StreamActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         r.addView(cfBtns);
 
-        TextView cfHint = new TextView(this);
+        cfHint = new TextView(this);
         cfHint.setTextSize(12);
         cfHint.setPadding(0, dp(6), 0, dp(10));
-        cfHint.setText("Cấu hình 1 lần trên Cloudflare Zero Trust → Networks → Tunnels → Public Hostname:\n"
-                + "• Hostname: live.sanq.fun\n• Service: http://localhost:" + StreamService.PORT);
         r.addView(cfHint);
+        updModeUi();
 
         Button set = new Button(this);
         set.setText("Cài đặt hình / âm thanh");
@@ -216,13 +239,39 @@ public class StreamActivity extends Activity {
         latDesc.setText(pr.getDesc() + " (áp dụng khi bắt đầu phát lại)");
     }
 
+    private void updModeUi() {
+        if (domLabel == null || cfMode == null) return;
+        boolean quick = CloudflareTunnel.loadConfig(this).isQuick();
+        int v = quick ? View.GONE : View.VISIBLE;
+        domLabel.setVisibility(v);
+        cfDomain.setVisibility(v);
+        tokLabel.setVisibility(v);
+        cfToken.setVisibility(v);
+        if (cfHint != null) {
+            cfHint.setText(quick
+                    ? "Quick Tunnel không cần tài khoản hay Zero Trust: mỗi lần bật sẽ tạo URL ngẫu nhiên dạng "
+                        + "https://<tên-ngẫu-nhiên>.trycloudflare.com trỏ về cổng " + StreamService.PORT
+                        + " của máy. Dùng URL này với ffmpeg/VLC/trình phát."
+                    : "Cấu hình 1 lần trên Cloudflare Zero Trust → Networks → Tunnels → Public Hostname:\n"
+                        + "• Hostname: live.sanq.fun\n• Service: http://localhost:" + StreamService.PORT);
+        }
+    }
+
     private void updTunnel(CloudflareTunnel.State state) {
         CloudflareTunnel.Config cfg = CloudflareTunnel.loadConfig(this);
-        String pub = cfg.publicTsUrl();
+        String pub;
+        if (cfg.isQuick()) {
+            pub = state.getPublicUrl();
+            if (pub == null || pub.isEmpty()) pub = "(chưa có — bật Tunnel để nhận URL)";
+        } else {
+            pub = cfg.publicTsUrl();
+        }
         String binHint = CloudflareTunnel.isBinaryAvailable(this)
                 ? "" : "\n(Chú ý: không tìm thấy libcloudflared.so trên thiết bị này)";
         cfStatus.setText("Trạng thái Tunnel: " + state.getMessage() + binHint);
-        cfUrlText.setText("URL ngoài mạng: " + pub + "\nffmpeg -i " + pub + " -c copy out.ts");
+        String urlLine = pub.startsWith("http")
+                ? "\nffmpeg -i " + pub + " -c copy out.ts" : "";
+        cfUrlText.setText("URL ngoài mạng: " + pub + urlLine);
         cfToggleBtn.setText(state.isRunning() ? "Tắt Tunnel" : "Bật Tunnel ngay");
     }
 
@@ -232,7 +281,7 @@ public class StreamActivity extends Activity {
         } else {
             CloudflareTunnel.saveDomain(this, cfDomain.getText().toString());
             CloudflareTunnel.saveToken(this, cfToken.getText().toString());
-            CloudflareTunnel.start(this, "screen_ui");
+            CloudflareTunnel.start(this, "screen_ui", StreamService.PORT);
         }
     }
 

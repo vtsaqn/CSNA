@@ -134,7 +134,7 @@ public class StreamService extends Service {
             hub.listen();
             hubRef = hub;
             if (CloudflareTunnel.loadConfig(this).getEnabled()) {
-                CloudflareTunnel.start(this, "screen_stream");
+                CloudflareTunnel.start(this, "screen_stream", PORT);
             }
         } catch (Exception e) {
             toast("Không khởi động được: " + e.getMessage());

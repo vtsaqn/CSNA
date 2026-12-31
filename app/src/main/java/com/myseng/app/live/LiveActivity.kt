@@ -1597,6 +1597,7 @@ private fun CloudflareTunnelCard(tsPort: Int) {
     var cfCfg by remember { mutableStateOf(CloudflareTunnel.loadConfig(context)) }
     var showToken by remember { mutableStateOf(false) }
     val hasBin = remember { CloudflareTunnel.isBinaryAvailable(context) }
+    val quick = cfCfg.isQuick()
 
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1607,7 +1608,8 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                 Column(Modifier.weight(1f)) {
                     Text("Cloudflare Tunnel", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Mở cổng $tsPort ra ${cfCfg.cleanDomain()}",
+                        if (quick) "Quick Tunnel → URL ngẫu nhiên *.trycloudflare.com"
+                        else "Mở cổng $tsPort ra ${cfCfg.cleanDomain()}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1621,35 +1623,67 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                 )
             }
 
-            OutlinedTextField(
-                value = cfCfg.domain,
-                onValueChange = { d ->
-                    cfCfg = cfCfg.copy(domain = d)
-                    CloudflareTunnel.saveConfig(context, cfCfg)
-                },
-                label = { Text("Tên miền (Public Hostname)") },
-                placeholder = { Text(CloudflareTunnel.DEFAULT_DOMAIN) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Chế độ:", style = MaterialTheme.typography.labelMedium)
+                FilterChip(
+                    selected = quick,
+                    onClick = {
+                        if (!quick) {
+                            if (tunnelState.isRunning) CloudflareTunnel.stop()
+                            cfCfg = cfCfg.copy(mode = CloudflareTunnel.MODE_QUICK)
+                            CloudflareTunnel.saveConfig(context, cfCfg)
+                        }
+                    },
+                    label = { Text("Quick Tunnel (không cần tài khoản)") }
+                )
+                FilterChip(
+                    selected = !quick,
+                    onClick = {
+                        if (quick) {
+                            if (tunnelState.isRunning) CloudflareTunnel.stop()
+                            cfCfg = cfCfg.copy(mode = CloudflareTunnel.MODE_TOKEN)
+                            CloudflareTunnel.saveConfig(context, cfCfg)
+                        }
+                    },
+                    label = { Text("Token (Zero Trust)") }
+                )
+            }
 
-            OutlinedTextField(
-                value = cfCfg.token,
-                onValueChange = { t ->
-                    cfCfg = cfCfg.copy(token = t)
-                    CloudflareTunnel.saveConfig(context, cfCfg)
-                },
-                label = { Text("Tunnel Token (tự lọc --token)") },
-                placeholder = { Text("eyJhIjoi...") },
-                singleLine = true,
-                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    TextButton(onClick = { showToken = !showToken }) {
-                        Text(if (showToken) "Ẩn" else "Hiện")
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (!quick) {
+                OutlinedTextField(
+                    value = cfCfg.domain,
+                    onValueChange = { d ->
+                        cfCfg = cfCfg.copy(domain = d)
+                        CloudflareTunnel.saveConfig(context, cfCfg)
+                    },
+                    label = { Text("Tên miền (Public Hostname)") },
+                    placeholder = { Text(CloudflareTunnel.DEFAULT_DOMAIN) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = cfCfg.token,
+                    onValueChange = { t ->
+                        cfCfg = cfCfg.copy(token = t)
+                        CloudflareTunnel.saveConfig(context, cfCfg)
+                    },
+                    label = { Text("Tunnel Token (tự lọc --token)") },
+                    placeholder = { Text("eyJhIjoi...") },
+                    singleLine = true,
+                    visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showToken = !showToken }) {
+                            Text(if (showToken) "Ẩn" else "Hiện")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
@@ -1669,17 +1703,27 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                 }
             }
 
-            val pubUrl = cfCfg.publicTsUrl()
+            val pubUrl = if (quick) tunnelState.publicUrl else cfCfg.publicTsUrl()
             OutlinedCard(
-                onClick = { clipboard.setText(AnnotatedString(pubUrl)) },
+                onClick = { if (pubUrl.isNotBlank()) clipboard.setText(AnnotatedString(pubUrl)) },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("URL ngoài mạng (chạm để sao chép)", style = MaterialTheme.typography.labelSmall)
-                        Text(pubUrl, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            if (pubUrl.isNotBlank()) "URL ngoài mạng (chạm để sao chép)"
+                            else "URL ngoài mạng (bấm Bật để nhận URL)",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Text(
+                            pubUrl.ifBlank { if (quick) "Chưa có URL — bật Tunnel để tạo" else "" },
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
-                    Text("Copy", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    if (pubUrl.isNotBlank()) {
+                        Text("Copy", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
 
@@ -1714,7 +1758,7 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                             CloudflareTunnel.stop()
                         } else {
                             CloudflareTunnel.saveConfig(context, cfCfg)
-                            CloudflareTunnel.start(context, "studio_ui")
+                            CloudflareTunnel.start(context, "studio_ui", tsPort)
                         }
                     }
                 ) {
@@ -1731,7 +1775,10 @@ private fun CloudflareTunnelCard(tsPort: Int) {
             }
 
             Text(
-                "Cấu hình 1 lần trên Cloudflare Zero Trust → Tunnels → Public Hostname: ${cfCfg.cleanDomain()} → http://localhost:$tsPort",
+                if (quick)
+                    "Quick Tunnel không cần tài khoản hay Zero Trust: mỗi lần bật sẽ tạo URL ngẫu nhiên dạng https://<tên-ngẫu-nhiên>.trycloudflare.com trỏ về cổng $tsPort của máy. Dùng URL này với ffmpeg/VLC/trình phát."
+                else
+                    "Cấu hình 1 lần trên Cloudflare Zero Trust → Tunnels → Public Hostname: ${cfCfg.cleanDomain()} → http://localhost:$tsPort",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

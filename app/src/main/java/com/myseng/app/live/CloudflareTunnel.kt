@@ -98,8 +98,11 @@ object TsLatency {
  */
 object CloudflareTunnel {
     const val DEFAULT_DOMAIN = "live.sanq.fun"
+    const val MODE_QUICK = "quick"
+    const val MODE_TOKEN = "token"
     private const val PREF = "cf_tunnel"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_MODE = "mode"
     private const val KEY_DOMAIN = "domain"
     private const val KEY_TOKEN = "token"
     private const val KEY_PROTO = "protocol"
@@ -107,8 +110,14 @@ object CloudflareTunnel {
     @JvmField
     val PROTOCOLS = arrayOf("http2", "auto", "quic")
 
+    @JvmField
+    val MODES = arrayOf(MODE_QUICK, MODE_TOKEN)
+
+    private val QUICK_URL_REGEX = Regex("https://[a-zA-Z0-9-]+\\.trycloudflare\\.com")
+
     data class Config(
         val enabled: Boolean = false,
+        val mode: String = MODE_QUICK,
         val domain: String = DEFAULT_DOMAIN,
         val token: String = "",
         val protocol: String = "http2"
@@ -122,7 +131,10 @@ object CloudflareTunnel {
             return d.ifBlank { DEFAULT_DOMAIN }
         }
 
-        fun publicTsUrl(): String = "https://${cleanDomain()}/live.ts"
+        fun isQuick(): Boolean = mode != MODE_TOKEN
+
+        fun publicTsUrl(): String =
+            if (isQuick()) "" else "https://${cleanDomain()}/live.ts"
     }
 
     enum class Status {
@@ -135,7 +147,7 @@ object CloudflareTunnel {
     data class State(
         val status: Status = Status.STOPPED,
         val message: String = "Chưa chạy",
-        val publicUrl: String = "https://$DEFAULT_DOMAIN/live.ts",
+        val publicUrl: String = "",
         val ownerTag: String? = null
     ) {
         val isRunning: Boolean get() = status == Status.CONNECTING || status == Status.CONNECTED
@@ -154,6 +166,8 @@ object CloudflareTunnel {
     private var process: Process? = null
     @Volatile
     private var owner: String? = null
+    @Volatile
+    private var currentPort: Int = 0
     @Volatile
     private var stopping = false
     private var readerThread: Thread? = null
@@ -179,8 +193,10 @@ object CloudflareTunnel {
     fun loadConfig(context: Context): Config {
         val sp = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
         val proto = sp.getString(KEY_PROTO, "http2") ?: "http2"
+        val mode = sp.getString(KEY_MODE, MODE_QUICK) ?: MODE_QUICK
         return Config(
             enabled = sp.getBoolean(KEY_ENABLED, false),
+            mode = if (mode == MODE_TOKEN) MODE_TOKEN else MODE_QUICK,
             domain = sp.getString(KEY_DOMAIN, DEFAULT_DOMAIN) ?: DEFAULT_DOMAIN,
             token = sp.getString(KEY_TOKEN, "") ?: "",
             protocol = if (proto in PROTOCOLS) proto else "http2"
@@ -191,6 +207,7 @@ object CloudflareTunnel {
     fun saveConfig(context: Context, config: Config) {
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_ENABLED, config.enabled)
+            .putString(KEY_MODE, if (config.mode == MODE_TOKEN) MODE_TOKEN else MODE_QUICK)
             .putString(KEY_DOMAIN, config.cleanDomain())
             .putString(KEY_TOKEN, sanitizeToken(config.token))
             .putString(KEY_PROTO, if (config.protocol in PROTOCOLS) config.protocol else "http2")
@@ -200,6 +217,11 @@ object CloudflareTunnel {
     @JvmStatic
     fun saveEnabled(context: Context, enabled: Boolean) {
         saveConfig(context, loadConfig(context).copy(enabled = enabled))
+    }
+
+    @JvmStatic
+    fun saveMode(context: Context, mode: String) {
+        saveConfig(context, loadConfig(context).copy(mode = mode))
     }
 
     @JvmStatic
@@ -239,39 +261,55 @@ object CloudflareTunnel {
 
     @JvmStatic
     @Synchronized
-    fun start(context: Context, ownerTag: String = "manual"): Boolean {
+    fun start(context: Context, ownerTag: String = "manual", localPort: Int = 8080): Boolean {
         val cfg = loadConfig(context)
-        val url = cfg.publicTsUrl()
+        val quick = cfg.isQuick()
+        val fixedUrl = cfg.publicTsUrl()
         val token = sanitizeToken(cfg.token)
-        if (token.isEmpty()) {
-            emit(State(Status.ERROR, "Chưa nhập Cloudflare Tunnel Token", url, null))
+        if (!quick && token.isEmpty()) {
+            emit(State(Status.ERROR, "Chưa nhập Cloudflare Tunnel Token (hoặc chuyển sang Quick Tunnel)", fixedUrl, null))
             return false
         }
         val bin = binaryFile(context)
         if (!bin.exists()) {
-            emit(State(Status.ERROR, "Thiếu libcloudflared.so (chỉ đóng gói cho thiết bị ARM64)", url, null))
+            emit(State(Status.ERROR, "Thiếu libcloudflared.so (chỉ đóng gói cho thiết bị ARM64)", fixedUrl, null))
             return false
         }
         if (process != null) {
-            owner = ownerTag
-            val cur = _state.value
-            emit(cur.copy(ownerTag = ownerTag))
-            return true
+            if (currentPort == localPort) {
+                owner = ownerTag
+                val cur = _state.value
+                emit(cur.copy(ownerTag = ownerTag))
+                return true
+            }
+            stop()
         }
 
         stopping = false
         owner = ownerTag
-        emit(State(Status.CONNECTING, "Đang mở Cloudflare Tunnel…", url, ownerTag))
+        currentPort = localPort
+        emit(
+            State(
+                Status.CONNECTING,
+                if (quick) "Đang tạo Quick Tunnel…" else "Đang mở Cloudflare Tunnel…",
+                fixedUrl,
+                ownerTag
+            )
+        )
 
         return try {
-            val pb = ProcessBuilder(
+            val cmd = mutableListOf(
                 bin.absolutePath,
                 "tunnel",
                 "--no-autoupdate",
-                "--protocol", cfg.protocol,
-                "run",
-                "--token", token
-            ).redirectErrorStream(true)
+                "--protocol", cfg.protocol
+            )
+            if (quick) {
+                cmd += listOf("--url", "http://127.0.0.1:$localPort")
+            } else {
+                cmd += listOf("run", "--token", token)
+            }
+            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
             pb.environment()["HOME"] = context.filesDir.absolutePath
             pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
             val p = pb.start()
@@ -279,24 +317,58 @@ object CloudflareTunnel {
 
             readerThread = Thread({
                 var lastErr: String? = null
+                var quickUrl: String = quickUrlFromState()
+                var connected = false
                 try {
                     BufferedReader(InputStreamReader(p.inputStream)).use { br ->
                         var line = br.readLine()
                         while (line != null) {
                             when {
+                                quick -> {
+                                    val m = QUICK_URL_REGEX.find(line)
+                                    if (m != null) {
+                                        val found = m.value
+                                        if (found != quickUrl) {
+                                            quickUrl = found
+                                            if (connected) {
+                                                emit(State(Status.CONNECTED, "Đã kết nối · $found", found, owner))
+                                            } else {
+                                                emit(State(Status.CONNECTING, "Đang kết nối · $found", found, owner))
+                                            }
+                                        }
+                                    } else if (line.contains("Registered tunnel connection", ignoreCase = true)) {
+                                        connected = true
+                                        lastErr = null
+                                        val u = quickUrl
+                                        emit(
+                                            State(
+                                                Status.CONNECTED,
+                                                if (u.isNotEmpty()) "Đã kết nối · $u" else "Đã kết nối · đang lấy URL…",
+                                                u,
+                                                owner
+                                            )
+                                        )
+                                    } else if (line.contains("ERR ", ignoreCase = false)) {
+                                        val msg = line.substringAfter("ERR ").take(140)
+                                        lastErr = msg
+                                        if (_state.value.status != Status.CONNECTED) {
+                                            emit(State(Status.CONNECTING, "Lỗi: $msg", quickUrl, owner))
+                                        }
+                                    }
+                                }
                                 line.contains("Registered tunnel connection", ignoreCase = true) -> {
-                                    emit(State(Status.CONNECTED, "Đã kết nối · $url", url, owner))
+                                    emit(State(Status.CONNECTED, "Đã kết nối · $fixedUrl", fixedUrl, owner))
                                 }
                                 line.contains("Provided Tunnel token is not valid", ignoreCase = true) ||
                                     line.contains("Unauthorized", ignoreCase = true) -> {
                                     lastErr = "Token không hợp lệ hoặc đã bị thu hồi"
-                                    emit(State(Status.ERROR, lastErr!!, url, owner))
+                                    emit(State(Status.ERROR, lastErr!!, fixedUrl, owner))
                                 }
                                 line.contains("ERR ", ignoreCase = false) -> {
                                     val msg = line.substringAfter("ERR ").take(140)
                                     lastErr = msg
                                     if (_state.value.status != Status.CONNECTED) {
-                                        emit(State(Status.CONNECTING, "Lỗi: $msg", url, owner))
+                                        emit(State(Status.CONNECTING, "Lỗi: $msg", fixedUrl, owner))
                                     }
                                 }
                             }
@@ -310,6 +382,8 @@ object CloudflareTunnel {
                         if (process === p) {
                             process = null
                             owner = null
+                            currentPort = 0
+                            val url = if (quick) quickUrl else fixedUrl
                             if (!stopping) {
                                 val msg = lastErr ?: "Tunnel đã dừng (mã $code)"
                                 emit(State(Status.ERROR, msg, url, null))
@@ -324,9 +398,15 @@ object CloudflareTunnel {
         } catch (e: Exception) {
             process = null
             owner = null
-            emit(State(Status.ERROR, "Không chạy được cloudflared: ${e.message}", url, null))
+            currentPort = 0
+            emit(State(Status.ERROR, "Không chạy được cloudflared: ${e.message}", fixedUrl, null))
             false
         }
+    }
+
+    private fun quickUrlFromState(): String {
+        val u = _state.value.publicUrl
+        return if (u.contains("trycloudflare.com")) u else ""
     }
 
     @JvmStatic
@@ -342,6 +422,7 @@ object CloudflareTunnel {
         val p = process
         process = null
         owner = null
+        currentPort = 0
         if (p != null) {
             runCatching { p.destroy() }
             Thread {
@@ -352,7 +433,8 @@ object CloudflareTunnel {
                 }
             }.start()
         }
-        val url = _state.value.publicUrl
+        val cur = _state.value.publicUrl
+        val url = if (cur.contains("trycloudflare.com")) "" else cur
         emit(State(Status.STOPPED, "Đã tắt Tunnel", url, null))
     }
 
