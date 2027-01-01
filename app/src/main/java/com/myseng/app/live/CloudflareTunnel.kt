@@ -289,10 +289,28 @@ object CloudflareTunnel {
         return name
     }
 
+    private fun ensureCaBundle(context: Context): File? {
+        val dest = File(context.filesDir, "cacert.pem")
+        if (dest.exists() && dest.length() > 1024) return dest
+        return runCatching {
+            context.assets.open("cacert.pem").use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            dest
+        }.getOrNull()
+    }
+
     private fun buildProcess(context: Context, bin: File, args: List<String>): ProcessBuilder {
         val pb = ProcessBuilder(args).redirectErrorStream(true)
-        pb.environment()["HOME"] = context.filesDir.absolutePath
-        pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
+        val env = pb.environment()
+        env["HOME"] = context.filesDir.absolutePath
+        env["TMPDIR"] = context.cacheDir.absolutePath
+        // Binary Go GOOS=linux không tự đọc kho CA của Android -> chỉ định rõ CA bundle + thư mục CA hệ thống.
+        val caFile = ensureCaBundle(context)
+        if (caFile != null) {
+            env["SSL_CERT_FILE"] = caFile.absolutePath
+        }
+        env["SSL_CERT_DIR"] = "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts:/data/misc/keychain/certs-added"
         return pb
     }
 
