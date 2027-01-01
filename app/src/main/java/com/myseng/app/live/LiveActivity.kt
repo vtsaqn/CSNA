@@ -1598,6 +1598,7 @@ private fun CloudflareTunnelCard(tsPort: Int) {
     var showToken by remember { mutableStateOf(false) }
     val hasBin = remember { CloudflareTunnel.isBinaryAvailable(context) }
     val quick = cfCfg.isQuick()
+    val loginMode = cfCfg.isLogin()
 
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1608,8 +1609,11 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                 Column(Modifier.weight(1f)) {
                     Text("Cloudflare Tunnel", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        if (quick) "Quick Tunnel → URL ngẫu nhiên *.trycloudflare.com"
-                        else "Mở cổng $tsPort ra ${cfCfg.cleanDomain()}",
+                        when {
+                            quick -> "Quick Tunnel → URL ngẫu nhiên *.trycloudflare.com"
+                            loginMode -> "Đăng nhập Cloudflare → https://${cfCfg.cleanDomain()}/live.ts"
+                            else -> "Token Zero Trust → https://${cfCfg.cleanDomain()}/live.ts"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1638,12 +1642,23 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                             CloudflareTunnel.saveConfig(context, cfCfg)
                         }
                     },
-                    label = { Text("Quick Tunnel (không cần tài khoản)") }
+                    label = { Text("Quick (không cần tài khoản)") }
                 )
                 FilterChip(
-                    selected = !quick,
+                    selected = loginMode,
                     onClick = {
-                        if (quick) {
+                        if (!loginMode) {
+                            if (tunnelState.isRunning) CloudflareTunnel.stop()
+                            cfCfg = cfCfg.copy(mode = CloudflareTunnel.MODE_LOGIN)
+                            CloudflareTunnel.saveConfig(context, cfCfg)
+                        }
+                    },
+                    label = { Text("Tên miền riêng (Cloudflare Login)") }
+                )
+                FilterChip(
+                    selected = cfCfg.mode == CloudflareTunnel.MODE_TOKEN,
+                    onClick = {
+                        if (cfCfg.mode != CloudflareTunnel.MODE_TOKEN) {
                             if (tunnelState.isRunning) CloudflareTunnel.stop()
                             cfCfg = cfCfg.copy(mode = CloudflareTunnel.MODE_TOKEN)
                             CloudflareTunnel.saveConfig(context, cfCfg)
@@ -1665,7 +1680,9 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
 
+            if (cfCfg.mode == CloudflareTunnel.MODE_TOKEN) {
                 OutlinedTextField(
                     value = cfCfg.token,
                     onValueChange = { t ->
@@ -1700,6 +1717,29 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                         },
                         label = { Text(p) }
                     )
+                }
+            }
+
+            if (tunnelState.loginUrl.isNotBlank()) {
+                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Đăng nhập Cloudflare (mở trong trình duyệt)", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            tunnelState.loginUrl,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tunnelState.loginUrl)))
+                                }
+                            }) { Text("Mở trang đăng nhập") }
+                            OutlinedButton(onClick = {
+                                clipboard.setText(AnnotatedString(tunnelState.loginUrl))
+                            }) { Text("Copy link") }
+                        }
+                    }
                 }
             }
 
@@ -1739,7 +1779,8 @@ private fun CloudflareTunnelCard(tsPort: Int) {
                         .background(
                             when (tunnelState.status) {
                                 CloudflareTunnel.Status.CONNECTED -> Color(0xFF00C853)
-                                CloudflareTunnel.Status.CONNECTING -> Color(0xFFFFAB00)
+                                CloudflareTunnel.Status.CONNECTING,
+                                CloudflareTunnel.Status.WAITING_LOGIN -> Color(0xFFFFAB00)
                                 CloudflareTunnel.Status.ERROR -> Color(0xFFFF5252)
                                 else -> Color(0xFF9E9E9E)
                             }
@@ -1775,10 +1816,14 @@ private fun CloudflareTunnelCard(tsPort: Int) {
             }
 
             Text(
-                if (quick)
-                    "Quick Tunnel không cần tài khoản hay Zero Trust: mỗi lần bật sẽ tạo URL ngẫu nhiên dạng https://<tên-ngẫu-nhiên>.trycloudflare.com trỏ về cổng $tsPort của máy. Dùng URL này với ffmpeg/VLC/trình phát."
-                else
-                    "Cấu hình 1 lần trên Cloudflare Zero Trust → Tunnels → Public Hostname: ${cfCfg.cleanDomain()} → http://localhost:$tsPort",
+                when {
+                    quick ->
+                        "Quick Tunnel không cần tài khoản hay Zero Trust: mỗi lần bật sẽ tạo URL ngẫu nhiên dạng https://<tên-ngẫu-nhiên>.trycloudflare.com trỏ về cổng $tsPort của máy."
+                    loginMode ->
+                        "Lần đầu bấm Bật sẽ mở trang đăng nhập Cloudflare: đăng nhập tài khoản quản lý ${cfCfg.cleanDomain()} và cấp quyền. App tự tạo Named Tunnel + DNS CNAME trỏ ${cfCfg.cleanDomain()} về cổng $tsPort (không cần Zero Trust dashboard). Sau đó chỉ cần bật/tắt bình thường."
+                    else ->
+                        "Cấu hình 1 lần trên Cloudflare Zero Trust → Tunnels → Public Hostname: ${cfCfg.cleanDomain()} → http://localhost:$tsPort"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
