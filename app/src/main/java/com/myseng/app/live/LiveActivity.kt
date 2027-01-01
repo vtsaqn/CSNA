@@ -247,12 +247,26 @@ private fun StudioLiveScreen(
         if (perms.isNotEmpty()) micPermLauncher.launch(perms.toTypedArray())
     }
 
+    fun requestCameraIfNeeded() {
+        val perms = mutableListOf<String>()
+        if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            perms += Manifest.permission.CAMERA
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            perms += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (perms.isNotEmpty()) micPermLauncher.launch(perms.toTypedArray())
+    }
+
     fun onToggleLive() {
         if (stats.isLive) {
             service.stopLive()
             return
         }
         requestMicIfNeeded()
+        requestCameraIfNeeded()
         val needsProjection = layers.any { it.type == SourceType.SCREEN } ||
             config.audioMode == AudioSourceMode.SYSTEM
         if (needsProjection && !stats.hasMediaProjection) {
@@ -448,7 +462,10 @@ private fun StudioLiveScreen(
                         activeAudioLabel = stats.activeAudioLabel,
                         hasMicPerm = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
                         onRequestMic = ::requestMicIfNeeded,
-                        onUpdateConfig = { service.updateConfig(it) }
+                        onUpdateConfig = { service.updateConfig(it) },
+                        onUpdateLayer = { upd ->
+                            service.updateLayers(layers.map { if (it.id == upd.id) upd else it })
+                        }
                     )
 
                     2 -> SettingsTab(
@@ -502,6 +519,27 @@ private fun StudioLiveScreen(
                     showAddSheet = false
                     pendingStreamType = SourceType.MPEG_TS
                 }
+                AddSourceItem("Camera (trước / sau)", "Camera2 phát trực tiếp vào bố cục, zero-copy") {
+                    showAddSheet = false
+                    requestCameraIfNeeded()
+                    val hasVideo = layers.any { it.type.isVideoStream }
+                    val l = LiveLayer(
+                        type = SourceType.CAMERA,
+                        name = "Camera sau",
+                        cameraFacing = 0,
+                        x = if (hasVideo) 0.55f else 0f,
+                        y = if (hasVideo) 0.55f else 0f,
+                        w = if (hasVideo) 0.42f else 1f,
+                        h = if (hasVideo) 0.42f else 1f,
+                        fitCenter = true
+                    )
+                    service.addLayer(l)
+                    selectedId = l.id
+                }
+                AddSourceItem("Nhạc nền (URL MP3, ...)", "Phát nhạc nền từ link, tự lặp lại, trộn vào livestream") {
+                    showAddSheet = false
+                    pendingStreamType = SourceType.AUDIO_URL
+                }
                 AddSourceItem("Văn bản / Chữ phủ", "Thêm chữ kéo thả tự do, nền màu, bóng chữ") {
                     showAddSheet = false
                     val count = layers.count { it.type == SourceType.TEXT } + 1
@@ -534,18 +572,20 @@ private fun StudioLiveScreen(
             onDismiss = { pendingStreamType = null },
             onAdd = { name, url ->
                 pendingStreamType = null
+                val hasVideo = layers.any { it.type.isVideoStream }
+                val isAudioUrl = sType == SourceType.AUDIO_URL
                 val l = LiveLayer(
                     type = sType,
-                    name = name.ifBlank { sType.label },
+                    name = name.ifBlank { if (isAudioUrl) "Nhạc nền" else sType.label },
                     url = url.trim(),
-                    x = if (layers.any { it.type.isVideoStream }) 0.55f else 0f,
-                    y = if (layers.any { it.type.isVideoStream }) 0.55f else 0f,
-                    w = if (layers.any { it.type.isVideoStream }) 0.42f else 1f,
-                    h = if (layers.any { it.type.isVideoStream }) 0.42f else 1f,
+                    x = if (isAudioUrl) 0f else if (hasVideo) 0.55f else 0f,
+                    y = if (isAudioUrl) 0f else if (hasVideo) 0.55f else 0f,
+                    w = if (isAudioUrl) 0.1f else if (hasVideo) 0.42f else 1f,
+                    h = if (isAudioUrl) 0.1f else if (hasVideo) 0.42f else 1f,
                     fitCenter = true
                 )
                 service.addLayer(l)
-                selectedId = l.id
+                if (!isAudioUrl) selectedId = l.id
             }
         )
     }
@@ -630,7 +670,8 @@ private fun PreviewCanvasArea(
                             val nx = offset.x / canvasW
                             val ny = offset.y / canvasH
                             val hit = latestLayers.lastOrNull {
-                                it.visible && nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h)
+                                it.type != SourceType.AUDIO_URL && it.visible &&
+                                    nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h)
                             }
                             onSelect(hit?.id)
                         }
@@ -642,14 +683,15 @@ private fun PreviewCanvasArea(
                                 val nx = start.x / canvasW
                                 val ny = start.y / canvasH
                                 val currentSel = latestLayers.firstOrNull { it.id == latestSelectedId }
-                                val target = if (currentSel != null && currentSel.visible && !currentSel.locked &&
+                                val target = if (currentSel != null && currentSel.type != SourceType.AUDIO_URL &&
+                                    currentSel.visible && !currentSel.locked &&
                                     nx in currentSel.x..(currentSel.x + currentSel.w) &&
                                     ny in currentSel.y..(currentSel.y + currentSel.h)
                                 ) {
                                     currentSel
                                 } else {
                                     latestLayers.lastOrNull {
-                                        it.visible && !it.locked &&
+                                        it.type != SourceType.AUDIO_URL && it.visible && !it.locked &&
                                             nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h)
                                     }
                                 }
@@ -680,7 +722,7 @@ private fun PreviewCanvasArea(
                         )
                     }
             ) {
-                if (layers.none { it.visible }) {
+                if (layers.none { it.visible && it.type != SourceType.AUDIO_URL }) {
                     Text(
                         "Nền đen · Thêm nguồn ở bên dưới",
                         color = Color(0x88FFFFFF),
@@ -690,7 +732,7 @@ private fun PreviewCanvasArea(
                 }
 
                 // Khung chọn + tay nắm thay đổi kích thước cho lớp đang chọn
-                val sel = layers.firstOrNull { it.id == selectedId && it.visible }
+                val sel = layers.firstOrNull { it.id == selectedId && it.visible && it.type != SourceType.AUDIO_URL }
                 if (sel != null) {
                     val leftPx = (sel.x * canvasW).roundToInt()
                     val topPx = (sel.y * canvasH).roundToInt()
@@ -860,7 +902,7 @@ private fun SourcesTab(
         if (displayLayers.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "Chưa có nguồn nào.\nBạn vẫn có thể bấm LIVE ngay (phát nền đen), hoặc thêm màn hình, RTSP, HLS, live.ts, chữ và ảnh.",
+                    "Chưa có nguồn nào.\nBạn vẫn có thể bấm LIVE ngay (phát nền đen), hoặc thêm màn hình, camera, RTSP, HLS, live.ts, nhạc nền, chữ và ảnh.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -872,7 +914,8 @@ private fun SourcesTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 itemsIndexed(displayLayers, key = { _, item -> item.id }) { idx, layer ->
-                    val status = if (layer.type.isVideoStream) statuses[layer.id] ?: SourceStatus.IDLE else null
+                    val hasStatus = layer.type.isVideoStream || layer.type == SourceType.AUDIO_URL
+                    val status = if (hasStatus) statuses[layer.id] ?: SourceStatus.IDLE else null
                     val selected = layer.id == selectedId
                     OutlinedCard(
                         onClick = { onSelect(layer.id) },
@@ -918,6 +961,8 @@ private fun SourcesTab(
                                         SourceType.RTSP, SourceType.HLS, SourceType.MPEG_TS ->
                                             "${layer.type.label} · ${status?.label ?: ""} · ${layer.url}"
                                         SourceType.SCREEN -> "Màn hình · ${status?.label ?: ""}"
+                                        SourceType.CAMERA -> "Camera ${if (layer.cameraFacing == 1) "trước" else "sau"} · ${status?.label ?: ""}"
+                                        SourceType.AUDIO_URL -> "Nhạc nền · ${status?.label ?: ""} · ${layer.url}"
                                         SourceType.IMAGE -> "Ảnh lớp phủ"
                                     }
                                     Text(
@@ -939,7 +984,7 @@ private fun SourcesTab(
                                 horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (layer.type in setOf(SourceType.RTSP, SourceType.HLS, SourceType.MPEG_TS)) {
+                                if (layer.type in setOf(SourceType.RTSP, SourceType.HLS, SourceType.MPEG_TS, SourceType.CAMERA, SourceType.AUDIO_URL)) {
                                     IconButton(onClick = { onReconnect(layer.id) }, modifier = Modifier.size(34.dp)) {
                                         Icon(Icons.Default.Refresh, "Kết nối lại", Modifier.size(18.dp))
                                     }
@@ -989,9 +1034,11 @@ private fun AudioTab(
     activeAudioLabel: String,
     hasMicPerm: Boolean,
     onRequestMic: () -> Unit,
-    onUpdateConfig: (LiveConfig) -> Unit
+    onUpdateConfig: (LiveConfig) -> Unit,
+    onUpdateLayer: (LiveLayer) -> Unit
 ) {
     val streamLayers = layers.filter { it.type in setOf(SourceType.RTSP, SourceType.HLS, SourceType.MPEG_TS) }
+    val bgLayers = layers.filter { it.type == SourceType.AUDIO_URL }
     Column(
         Modifier
             .fillMaxSize()
@@ -1085,6 +1132,49 @@ private fun AudioTab(
                 } else {
                     onUpdateConfig(config.copy(micVolume = v))
                 }
+            }
+        }
+
+        HorizontalDivider()
+        Text("Nhạc nền (URL)", style = MaterialTheme.typography.titleMedium)
+        if (bgLayers.isEmpty()) {
+            Text(
+                "Chưa có nhạc nền. Vào tab Nguồn → Nhạc nền (URL MP3, ...) để thêm link.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            if (config.audioMode == AudioSourceMode.NONE) {
+                Text(
+                    "Đang Tắt tiếng — chọn \"Nhạc nền\" hoặc chế độ khác để phát nhạc nền.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            bgLayers.forEach { l ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(l.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(l.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Switch(
+                        checked = l.audioEnabled,
+                        onCheckedChange = { onUpdateLayer(l.copy(audioEnabled = it)) }
+                    )
+                }
+                VolumeSlider("Âm lượng ${l.name}", l.audioVolume) { v ->
+                    onUpdateLayer(l.copy(audioVolume = v))
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Nghe thử nhạc nền qua loa", style = MaterialTheme.typography.bodyMedium)
+                    Text("Nên tắt khi bật Micro để tránh vọng tiếng", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = config.monitorBackgroundAudio,
+                    onCheckedChange = { onUpdateConfig(config.copy(monitorBackgroundAudio = it)) }
+                )
             }
         }
     }
@@ -1400,12 +1490,13 @@ private fun AddStreamUrlDialog(
     onDismiss: () -> Unit,
     onAdd: (String, String) -> Unit
 ) {
-    var name by remember { mutableStateOf(type.label) }
+    var name by remember { mutableStateOf(if (type == SourceType.AUDIO_URL) "Nhạc nền" else type.label) }
     var url by remember {
         mutableStateOf(
             when (type) {
                 SourceType.RTSP -> "rtsp://"
                 SourceType.HLS -> "https://"
+                SourceType.AUDIO_URL -> "https://"
                 else -> "http://"
             }
         )
@@ -1425,12 +1516,13 @@ private fun AddStreamUrlDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Đường dẫn luồng") },
+                    label = { Text(if (type == SourceType.AUDIO_URL) "Đường dẫn âm thanh (MP3, M4A, OGG…)" else "Đường dẫn luồng") },
                     placeholder = {
                         Text(
                             when (type) {
                                 SourceType.RTSP -> "rtsp://ip:8554/stream"
                                 SourceType.HLS -> "https://example.com/live.m3u8"
+                                SourceType.AUDIO_URL -> "https://example.com/example.mp3"
                                 else -> "http://192.168.1.10:8080/live.ts"
                             }
                         )
@@ -1491,6 +1583,37 @@ private fun EditLayerDialog(
                         )
                     }
                     VolumeSlider("Âm lượng riêng", layer.audioVolume) {
+                        layer = layer.copy(audioVolume = it)
+                    }
+                }
+
+                if (layer.type == SourceType.CAMERA) {
+                    Text("Chọn camera", style = MaterialTheme.typography.labelMedium)
+                    FlowRowChips(
+                        items = listOf(0, 1),
+                        selected = layer.cameraFacing,
+                        label = { if (it == 1) "Camera trước" else "Camera sau" },
+                        onSelect = { layer = layer.copy(cameraFacing = it) }
+                    )
+                }
+
+                if (layer.type == SourceType.AUDIO_URL) {
+                    OutlinedTextField(
+                        value = layer.url,
+                        onValueChange = { layer = layer.copy(url = it) },
+                        label = { Text("URL âm thanh (MP3, M4A, OGG, HLS…)") },
+                        placeholder = { Text("https://example.com/example.mp3") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text("Bật nhạc nền", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Switch(
+                            checked = layer.audioEnabled,
+                            onCheckedChange = { layer = layer.copy(audioEnabled = it) }
+                        )
+                    }
+                    VolumeSlider("Âm lượng nhạc nền", layer.audioVolume) {
                         layer = layer.copy(audioVolume = it)
                     }
                 }

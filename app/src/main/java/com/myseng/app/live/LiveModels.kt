@@ -11,8 +11,10 @@ enum class SourceType(val label: String, val isVideoStream: Boolean) {
     RTSP("RTSP", true),
     HLS("HLS (.m3u8)", true),
     MPEG_TS("MPEG-TS (.ts)", true),
+    CAMERA("Camera", true),
     IMAGE("Hình ảnh", false),
-    TEXT("Văn bản", false)
+    TEXT("Văn bản", false),
+    AUDIO_URL("Nhạc nền (URL)", false)
 }
 
 enum class SourceStatus(val label: String) {
@@ -34,7 +36,8 @@ enum class AudioSourceMode(val label: String) {
     MIC("Micro"),
     STREAM("Từ luồng"),
     SYSTEM("Hệ thống"),
-    MIX_STREAM_MIC("Trộn (Luồng + Mic)")
+    MIX_STREAM_MIC("Trộn (Luồng + Mic)"),
+    BACKGROUND("Nhạc nền")
 }
 
 data class LiveLayer(
@@ -57,6 +60,7 @@ data class LiveLayer(
     val fitCenter: Boolean = true,
     val audioEnabled: Boolean = true,
     val audioVolume: Float = 1f,
+    val cameraFacing: Int = 0,
     val version: Long = 1L
 ) {
     fun bump(): LiveLayer = copy(version = version + 1L)
@@ -81,6 +85,7 @@ data class LiveLayer(
         put("fitCenter", fitCenter)
         put("audioEnabled", audioEnabled)
         put("audioVolume", audioVolume.toDouble())
+        put("cameraFacing", cameraFacing)
     }
 
     companion object {
@@ -105,7 +110,8 @@ data class LiveLayer(
                 locked = o.optBoolean("locked", false),
                 fitCenter = o.optBoolean("fitCenter", true),
                 audioEnabled = o.optBoolean("audioEnabled", true),
-                audioVolume = o.optDouble("audioVolume", 1.0).toFloat().coerceIn(0f, 2f)
+                audioVolume = o.optDouble("audioVolume", 1.0).toFloat().coerceIn(0f, 2f),
+                cameraFacing = o.optInt("cameraFacing", 0).coerceIn(0, 1)
             )
         }.getOrNull()
     }
@@ -127,6 +133,7 @@ data class LiveConfig(
     val micVolume: Float = 1f,
     val streamVolume: Float = 1f,
     val monitorStreamAudio: Boolean = false,
+    val monitorBackgroundAudio: Boolean = false,
     val outputMode: OutputMode = OutputMode.RTMP,
     val rtmpUrl: String = "",
     val rtmpKey: String = "",
@@ -160,6 +167,7 @@ data class LiveConfig(
         put("micVolume", micVolume.toDouble())
         put("streamVolume", streamVolume.toDouble())
         put("monitorStreamAudio", monitorStreamAudio)
+        put("monitorBackgroundAudio", monitorBackgroundAudio)
         put("outputMode", outputMode.name)
         put("rtmpUrl", rtmpUrl)
         put("rtmpKey", rtmpKey)
@@ -186,6 +194,7 @@ data class LiveConfig(
             micVolume = o.optDouble("micVolume", 1.0).toFloat().coerceIn(0f, 2f),
             streamVolume = o.optDouble("streamVolume", 1.0).toFloat().coerceIn(0f, 2f),
             monitorStreamAudio = o.optBoolean("monitorStreamAudio", false),
+            monitorBackgroundAudio = o.optBoolean("monitorBackgroundAudio", false),
             outputMode = runCatching { OutputMode.valueOf(o.optString("outputMode", "RTMP")) }
                 .getOrDefault(OutputMode.RTMP),
             rtmpUrl = o.optString("rtmpUrl", ""),

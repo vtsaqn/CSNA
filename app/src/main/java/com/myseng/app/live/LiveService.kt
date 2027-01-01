@@ -16,12 +16,14 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.view.Surface
 import android.widget.Toast
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,8 +65,12 @@ class LiveService : Service() {
 
     private val streamSources = ConcurrentHashMap<String, StreamVideoSource>()
     private val screenSources = ConcurrentHashMap<String, ScreenVideoSource>()
+    private val cameraSources = ConcurrentHashMap<String, CameraVideoSource>()
+    private val audioSources = ConcurrentHashMap<String, AudioUrlSource>()
     private val pendingStreamIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingScreenIds = ConcurrentHashMap.newKeySet<String>()
+    private val pendingCameraIds = ConcurrentHashMap.newKeySet<String>()
+    private val pendingAudioIds = ConcurrentHashMap.newKeySet<String>()
     private val layerStatuses = ConcurrentHashMap<String, SourceStatus>()
 
     @Volatile
@@ -80,6 +86,10 @@ class LiveService : Service() {
     private var rtmpPublisher: LiveRtmpPublisher? = null
     private var tsServer: LiveTsServer? = null
     private var mediaProjection: MediaProjection? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var foregroundStarted = false
+    private var currentFgsType = 0
 
     private var liveStartMs = 0L
     private var activeCodecLabel = ""
@@ -120,6 +130,7 @@ class LiveService : Service() {
             val onlineIds = HashSet<String>()
             for ((id, s) in streamSources) if (s.status == SourceStatus.ONLINE) onlineIds.add(id)
             for ((id, s) in screenSources) if (s.status == SourceStatus.ONLINE) onlineIds.add(id)
+            for ((id, s) in cameraSources) if (s.status == SourceStatus.ONLINE) onlineIds.add(id)
 
             compositor.renderFrame(
                 layers = _layers.value,
@@ -173,7 +184,10 @@ class LiveService : Service() {
                 layerStatuses = HashMap(layerStatuses),
                 lastError = lastError
             )
-            if (isLive) updateNotification()
+            if (isLive) {
+                refreshForegroundTypeIfNeeded()
+                updateNotification()
+            }
             main.postDelayed(this, 700L)
         }
     }
@@ -209,11 +223,20 @@ class LiveService : Service() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         isBound = false
+        // Khi đang LIVE: tiếp tục phát nền (kể cả khi Activity đóng / vuốt về Home).
         if (!isLive) {
             stopRenderLoop()
             stopSelf()
         }
         return true
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Người dùng vuốt app khỏi danh sách gần đây -> mới dừng LIVE.
+        if (isLive) stopLive()
+        stopRenderLoop()
+        if (!isBound) stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -290,6 +313,9 @@ class LiveService : Service() {
         if (prev.monitorStreamAudio != newConfig.monitorStreamAudio) {
             updateStreamMonitoring(newConfig)
         }
+        if (prev.monitorBackgroundAudio != newConfig.monitorBackgroundAudio) {
+            for (src in audioSources.values) src.monitor = newConfig.monitorBackgroundAudio
+        }
         if (prev.audioSourceLayerId != newConfig.audioSourceLayerId ||
             prev.audioMode != newConfig.audioMode
         ) {
@@ -302,11 +328,15 @@ class LiveService : Service() {
         for ((id, src) in streamSources) {
             src.monitor = cfg.monitorStreamAudio && id == targetId
         }
+        for (src in audioSources.values) {
+            src.monitor = cfg.monitorBackgroundAudio
+        }
     }
 
     fun updateLayers(newLayers: List<LiveLayer>, persistImmediately: Boolean = false) {
         _layers.value = newLayers
         syncVideoSources(newLayers)
+        refreshForegroundTypeIfNeeded()
         if (persistImmediately) {
             main.removeCallbacks(saveRunnable)
             LiveStore.saveLayers(this, newLayers)
@@ -331,11 +361,18 @@ class LiveService : Service() {
 
     fun reconnectLayer(id: String) {
         streamSources[id]?.reconnectNow()
+        cameraSources[id]?.reconnectNow()
+        audioSources[id]?.reconnectNow()
     }
 
     fun attachMediaProjection(resultCode: Int, data: Intent) {
         if (isLive) {
-            promoteForeground(withProjection = true, withMic = wantsMic(_config.value))
+            val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            promoteForeground(
+                withProjection = true,
+                withMic = wantsMic(_config.value) && hasMic,
+                withCamera = hasCameraFgs()
+            )
         }
         setupMediaProjection(resultCode, data)
     }
@@ -352,7 +389,7 @@ class LiveService : Service() {
     }
 
     fun stopLive() {
-        if (!isLive && videoEncoder == null && rtmpPublisher == null && tsServer == null) return
+        if (!isLive && videoEncoder == null && rtmpPublisher == null && tsServer == null && !foregroundStarted) return
         isLive = false
         outputState = "Đang dừng…"
         rtmpConnected = false
@@ -387,10 +424,13 @@ class LiveService : Service() {
 
         // Giữ nguyên các nguồn stream & preview nếu Activity còn mở; giải phóng MediaProjection khi dừng live
         releaseMediaProjection()
+        releaseLocks()
         outputState = "Sẵn sàng"
         lastError = null
         if (!hasPreviewSurface) stopRenderLoop()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        foregroundStarted = false
+        currentFgsType = 0
     }
 
     private fun startLiveInternal(rc: Int, data: Intent?) {
@@ -401,7 +441,8 @@ class LiveService : Service() {
         val hasProj = data != null
 
         // BẮT BUỘC gọi startForeground trước khi gọi getMediaProjection trên Android 14/15
-        promoteForeground(withProjection = hasProj, withMic = useMicFgs)
+        promoteForeground(withProjection = hasProj, withMic = useMicFgs, withCamera = hasCameraFgs())
+        acquireLocks()
 
         if (wantsMic(cfg) && !hasMic) {
             toast("Chưa cấp quyền micro — sẽ phát âm thanh im lặng nếu không có luồng")
@@ -473,6 +514,7 @@ class LiveService : Service() {
                 bitrateKbps = cfg.audioBitrateKbps,
                 preferredCodec = cfg.audioCodecName,
                 streamBufferProvider = { provideActiveStreamAudioBuffer() },
+                backgroundBufferProvider = { provideBackgroundAudioBuffers() },
                 modeProvider = { _config.value.audioMode },
                 micVolumeProvider = { _config.value.micVolume },
                 streamVolumeProvider = { _config.value.streamVolume },
@@ -611,6 +653,8 @@ class LiveService : Service() {
         val cfg = _config.value
         val activeStreamIds = HashSet<String>()
         val activeScreenIds = HashSet<String>()
+        val activeCameraIds = HashSet<String>()
+        val activeAudioIds = HashSet<String>()
         val audioTargetId = resolveAudioStreamLayerId(cfg)
 
         for (layer in layers) {
@@ -619,6 +663,31 @@ class LiveService : Service() {
                     activeScreenIds.add(layer.id)
                     if (!screenSources.containsKey(layer.id) && pendingScreenIds.add(layer.id)) {
                         createScreenSource(layer.id)
+                    }
+                }
+                SourceType.CAMERA -> {
+                    activeCameraIds.add(layer.id)
+                    val existing = cameraSources[layer.id]
+                    if (existing == null) {
+                        if (pendingCameraIds.add(layer.id)) {
+                            createCameraSource(layer, cfg)
+                        }
+                    } else {
+                        existing.updateLensFacing(layer.cameraFacing)
+                    }
+                }
+                SourceType.AUDIO_URL -> {
+                    activeAudioIds.add(layer.id)
+                    val existing = audioSources[layer.id]
+                    if (existing == null) {
+                        if (pendingAudioIds.add(layer.id)) {
+                            createAudioUrlSource(layer, cfg)
+                        }
+                    } else {
+                        existing.audioEnabled = layer.audioEnabled
+                        existing.layerVolume = layer.audioVolume
+                        existing.monitor = cfg.monitorBackgroundAudio
+                        if (existing.url != layer.url) existing.updateUrl(layer.url)
                     }
                 }
                 SourceType.RTSP, SourceType.HLS, SourceType.MPEG_TS -> {
@@ -653,6 +722,21 @@ class LiveService : Service() {
             screenSources.remove(id)?.detach()
             layerStatuses.remove(id)
             glHandler?.post { compositor.releaseInputSurface(id) }
+        }
+
+        val removeCamera = cameraSources.keys.filter { it !in activeCameraIds }
+        for (id in removeCamera) {
+            pendingCameraIds.remove(id)
+            cameraSources.remove(id)?.release()
+            layerStatuses.remove(id)
+            glHandler?.post { compositor.releaseInputSurface(id) }
+        }
+
+        val removeAudio = audioSources.keys.filter { it !in activeAudioIds }
+        for (id in removeAudio) {
+            pendingAudioIds.remove(id)
+            audioSources.remove(id)?.release()
+            layerStatuses.remove(id)
         }
     }
 
@@ -709,6 +793,63 @@ class LiveService : Service() {
         }
     }
 
+    private fun createCameraSource(layer: LiveLayer, cfg: LiveConfig) {
+        val h = glHandler ?: return
+        layerStatuses[layer.id] = SourceStatus.IDLE
+        h.post {
+            pendingCameraIds.remove(layer.id)
+            if (_layers.value.none { it.id == layer.id }) return@post
+            val surf = compositor.createInputSurface(layer.id, 1280, 720)
+            val src = CameraVideoSource(
+                context = applicationContext,
+                layerId = layer.id,
+                lensFacing = layer.cameraFacing,
+                outputSurface = surf,
+                preferredW = cfg.width,
+                preferredH = cfg.height,
+                onSize = { w, hgt -> glHandler?.post { compositor.updateInputSize(layer.id, w, hgt) } },
+                onStatus = { st ->
+                    layerStatuses[layer.id] = st
+                    if (st != SourceStatus.ONLINE) {
+                        glHandler?.post { compositor.markInputOffline(layer.id) }
+                    }
+                }
+            )
+            cameraSources[layer.id] = src
+            src.start()
+        }
+    }
+
+    private fun createAudioUrlSource(layer: LiveLayer, cfg: LiveConfig) {
+        pendingAudioIds.remove(layer.id)
+        if (_layers.value.none { it.id == layer.id }) return
+        layerStatuses[layer.id] = SourceStatus.IDLE
+        val src = AudioUrlSource(
+            context = applicationContext,
+            layerId = layer.id,
+            url = layer.url,
+            outSampleRate = cfg.audioSampleRate,
+            outChannels = cfg.audioChannels,
+            onStatus = { st -> layerStatuses[layer.id] = st }
+        ).apply {
+            audioEnabled = layer.audioEnabled
+            layerVolume = layer.audioVolume
+            monitor = cfg.monitorBackgroundAudio
+        }
+        audioSources[layer.id] = src
+        src.start()
+    }
+
+    private fun provideBackgroundAudioBuffers(): List<Pair<PcmResamplerBuffer, Float>> {
+        val list = ArrayList<Pair<PcmResamplerBuffer, Float>>()
+        for (src in audioSources.values) {
+            if (src.audioEnabled && src.status == SourceStatus.ONLINE) {
+                list.add(src.audioBuffer to src.layerVolume)
+            }
+        }
+        return list
+    }
+
     private fun resolveAudioStreamLayerId(cfg: LiveConfig): String? {
         if (cfg.audioSourceLayerId.isNotBlank() && streamSources.containsKey(cfg.audioSourceLayerId)) {
             return cfg.audioSourceLayerId
@@ -733,13 +874,68 @@ class LiveService : Service() {
             cfg.audioMode == AudioSourceMode.SYSTEM ||
             cfg.audioMode == AudioSourceMode.MIX_STREAM_MIC
 
-    private fun promoteForeground(withProjection: Boolean, withMic: Boolean) {
+    private fun hasCameraFgs(): Boolean =
+        _layers.value.any { it.type == SourceType.CAMERA } &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun promoteForeground(withProjection: Boolean, withMic: Boolean, withCamera: Boolean = false) {
         var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         if (withProjection) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (withMic && Build.VERSION.SDK_INT >= 30) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
+        if (withCamera && Build.VERSION.SDK_INT >= 34) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        if (foregroundStarted && fgsType == currentFgsType) return
         startForeground(NOTIF_ID, buildNotification(), fgsType)
+        foregroundStarted = true
+        currentFgsType = fgsType
+    }
+
+    private fun refreshForegroundTypeIfNeeded() {
+        if (!isLive || !foregroundStarted) return
+        val fc = Build.VERSION.SDK_INT >= 34 &&
+            (currentFgsType and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) == 0
+        if (!fc || !hasCameraFgs()) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        runCatching {
+            promoteForeground(
+                withProjection = mediaProjection != null,
+                withMic = wantsMic(_config.value) && hasMic,
+                withCamera = true
+            )
+        }
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(PowerManager::class.java)
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MySeng:StudioLive").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+        runCatching {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                @Suppress("DEPRECATION")
+                val l = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MySeng:StudioLiveWifi")
+                l.setReferenceCounted(false)
+                l.acquire()
+                wifiLock = l
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { wakeLock?.release() }
+        wakeLock = null
+        runCatching { wifiLock?.release() }
+        wifiLock = null
     }
 
     private fun ensureNotifChannel() {
@@ -761,7 +957,7 @@ class LiveService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setContentTitle(if (isLive) "LIVE · $outputState" else "MySeng Studio Live")
-            .setContentText("Chạm để mở bảng điều khiển Studio")
+            .setContentText(if (isLive) "Đang phát nền · chạm để mở Studio" else "Chạm để mở bảng điều khiển Studio")
             .setContentIntent(openIntent)
             .setOngoing(true)
             .addAction(
@@ -794,6 +990,11 @@ class LiveService : Service() {
         streamSources.clear()
         screenSources.values.forEach { it.detach() }
         screenSources.clear()
+        cameraSources.values.forEach { it.release() }
+        cameraSources.clear()
+        audioSources.values.forEach { it.release() }
+        audioSources.clear()
+        releaseLocks()
         val latch = CountDownLatch(1)
         glHandler?.post {
             compositor.release()

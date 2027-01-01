@@ -24,6 +24,7 @@ class LiveAudioEngine(
     private val bitrateKbps: Int,
     private val preferredCodec: String,
     private val streamBufferProvider: () -> Pair<PcmResamplerBuffer?, Float>,
+    private val backgroundBufferProvider: () -> List<Pair<PcmResamplerBuffer, Float>>,
     private val modeProvider: () -> AudioSourceMode,
     private val micVolumeProvider: () -> Float,
     private val streamVolumeProvider: () -> Float,
@@ -82,6 +83,7 @@ class LiveAudioEngine(
         val micBuf = ShortArray(totalSamples)
         val sysBuf = ShortArray(totalSamples)
         val strBuf = ShortArray(totalSamples)
+        val bgBuf = ShortArray(totalSamples)
         val outShort = ShortArray(totalSamples)
         val outBytes = ByteArray(pcmBytes)
         val bi = MediaCodec.BufferInfo()
@@ -102,6 +104,7 @@ class LiveAudioEngine(
                 val wantMic = mode == AudioSourceMode.MIC || mode == AudioSourceMode.MIX_STREAM_MIC
                 val wantSys = mode == AudioSourceMode.SYSTEM
                 val wantStream = mode == AudioSourceMode.STREAM || mode == AudioSourceMode.MIX_STREAM_MIC
+                val wantBackground = mode != AudioSourceMode.NONE
 
                 ensureMic(wantMic)
                 ensureSystemAudio(wantSys)
@@ -148,6 +151,24 @@ class LiveAudioEngine(
                             gotAny = true
                             labelParts += "Luồng"
                         }
+                    }
+                }
+
+                if (wantBackground) {
+                    var bgAny = false
+                    val rings = backgroundBufferProvider()
+                    for ((ring, layerVol) in rings) {
+                        bgBuf.fill(0)
+                        val read = ring.readInto(bgBuf, totalSamples)
+                        if (read > 0) {
+                            val vol = layerVol.coerceIn(0f, 2.5f)
+                            for (i in 0 until read) mixBuf[i] += (bgBuf[i] * vol).toInt()
+                            bgAny = true
+                        }
+                    }
+                    if (bgAny) {
+                        gotAny = true
+                        labelParts += "Nhạc nền"
                     }
                 }
 

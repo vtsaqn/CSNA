@@ -292,6 +292,7 @@ class LiveGlCompositor {
         val canvasAspect = if (outH > 0) outW.toFloat() / outH.toFloat() else 16f / 9f
         for (layer in layers) {
             if (!layer.visible || layer.opacity <= 0.01f) continue
+            if (layer.type == SourceType.AUDIO_URL) continue
             if (layer.type.isVideoStream) {
                 val entry = oesEntries[layer.id] ?: continue
                 if (!entry.hasFrame || layer.id !in onlineVideoIds) continue

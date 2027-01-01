@@ -12,7 +12,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/src/main/jniLibs/arm64-v8a/libcloudflared.so
-          key: cloudflared-2026.12.2-arm64-android-dns-v1
+          key: cloudflared-2026.12.2-arm64-android-dns-v2
       - name: Setup Go for cloudflared
         if: steps.cf-cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
@@ -48,6 +48,35 @@ jobs:
                       return d.DialContext(ctx, "tcp", "1.1.1.1:53")
                   },
               }
+          }
+          EOF
+          cat <<'EOF' > "$RUNNER_TEMP/cloudflared/edgediscovery/allregions/android_dns.go"
+          package allregions
+
+          import (
+              "context"
+              "net"
+              "time"
+          )
+
+          func init() {
+              // edgediscovery captures net.DefaultResolver at package init (before main init),
+              // so overwrite its lookup hooks with a resolver that bypasses Android's unusable resolv.conf.
+              r := &net.Resolver{
+                  PreferGo: true,
+                  Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+                      d := net.Dialer{Timeout: 5 * time.Second}
+                      if conn, err := d.DialContext(ctx, "udp", "1.1.1.1:53"); err == nil {
+                          return conn, nil
+                      }
+                      if conn, err := d.DialContext(ctx, "udp", "8.8.8.8:53"); err == nil {
+                          return conn, nil
+                      }
+                      return d.DialContext(ctx, "tcp", "1.1.1.1:53")
+                  },
+              }
+              netLookupSRV = r.LookupSRV
+              netLookupIP = r.LookupIPAddr
           }
           EOF
           cd "$RUNNER_TEMP/cloudflared"
