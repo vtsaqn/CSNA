@@ -99,6 +99,8 @@ class LiveService : Service() {
     private var lastError: String? = null
     private var actualWidth = 1280
     private var actualHeight = 720
+    @Volatile
+    private var liveFps = 30
     private val frameCounter = AtomicInteger(0)
     private val videoBytesCounter = AtomicLong(0L)
     private var lastStatsMs = 0L
@@ -121,7 +123,7 @@ class LiveService : Service() {
         override fun run() {
             if (!renderLoopRunning) return
             val cfg = _config.value
-            val fps = if (isLive) cfg.fps.coerceIn(10, 60) else minOf(cfg.fps, 30).coerceIn(10, 30)
+            val fps = if (isLive) liveFps.coerceIn(10, 60) else minOf(cfg.fps, 30).coerceIn(10, 30)
             val intervalNs = 1_000_000_000L / fps
             val nowNs = System.nanoTime()
             if (startNs == 0L) startNs = nowNs
@@ -174,6 +176,9 @@ class LiveService : Service() {
                 rtmpConnected = rtmpConnected,
                 tsClients = tsServer?.clientCount ?: 0,
                 actualFps = fps,
+                actualWidth = actualWidth,
+                actualHeight = actualHeight,
+                targetFps = if (isLive) liveFps else cfg.fps,
                 bitrateKbps = (bps / 1000L).toInt(),
                 uptimeSec = uptime,
                 droppedFrames = rtmpPublisher?.droppedFrames?.get() ?: 0L,
@@ -199,6 +204,7 @@ class LiveService : Service() {
         _layers.value = LiveStore.loadLayers(this)
         actualWidth = _config.value.width
         actualHeight = _config.value.height
+        liveFps = _config.value.fps
         initGlThread()
         syncVideoSources(_layers.value)
         lastStatsMs = System.currentTimeMillis()
@@ -309,6 +315,7 @@ class LiveService : Service() {
         if (!isLive) {
             actualWidth = newConfig.width
             actualHeight = newConfig.height
+            liveFps = newConfig.fps
         }
         if (prev.monitorStreamAudio != newConfig.monitorStreamAudio) {
             updateStreamMonitoring(newConfig)
@@ -425,6 +432,9 @@ class LiveService : Service() {
         // Giữ nguyên các nguồn stream & preview nếu Activity còn mở; giải phóng MediaProjection khi dừng live
         releaseMediaProjection()
         releaseLocks()
+        actualWidth = _config.value.width
+        actualHeight = _config.value.height
+        liveFps = _config.value.fps
         outputState = "Sẵn sàng"
         lastError = null
         if (!hasPreviewSurface) stopRenderLoop()
@@ -456,12 +466,28 @@ class LiveService : Service() {
         }
 
         try {
-            val picked = LiveCodecUtil.pickVideoEncoder(cfg.videoCodecName)
+            val plan = LiveCodecUtil.chooseVideoEncoding(cfg.videoCodecName, cfg.width, cfg.height, cfg.fps)
                 ?: throw IllegalStateException("Không tìm thấy bộ mã hóa H.264/H.265 hỗ trợ Surface")
-            val (w, h) = LiveCodecUtil.alignSize(picked, cfg.width, cfg.height, cfg.fps)
+            val picked = plan.encoder
+            val w = plan.width
+            val h = plan.height
+            val encFps = plan.fps
             actualWidth = w
             actualHeight = h
+            liveFps = encFps
             activeCodecLabel = picked.label
+            if (w != cfg.width || h != cfg.height || encFps != cfg.fps) {
+                val changes = mutableListOf<String>()
+                if (w != cfg.width || h != cfg.height) {
+                    changes += "độ phân giải ${w}×${h} thay vì ${cfg.width}×${cfg.height}"
+                }
+                if (encFps != cfg.fps) changes += "FPS $encFps thay vì ${cfg.fps}"
+                if (w != cfg.width || h != cfg.height) {
+                    toast("Thiết bị không hỗ trợ ${cfg.width}×${cfg.height} — đã dùng ${changes.joinToString(", ")}")
+                } else {
+                    toast("Đã giảm ${changes.joinToString(", ")} để giữ độ phân giải ${w}×${h}")
+                }
+            }
 
             if (data != null) {
                 setupMediaProjection(rc, data)
@@ -482,7 +508,7 @@ class LiveService : Service() {
                     url = rtmpFull,
                     width = w,
                     height = h,
-                    fps = cfg.fps,
+                    fps = encFps,
                     videoBitrateKbps = cfg.videoBitrateKbps,
                     audioBitrateKbps = cfg.audioBitrateKbps,
                     audioSampleRate = cfg.audioSampleRate,
@@ -500,7 +526,7 @@ class LiveService : Service() {
                 rtmpPublisher = pub
             }
 
-            val encSurface = setupVideoEncoder(picked, w, h, cfg, wantTs)
+            val encSurface = setupVideoEncoder(picked, w, h, cfg, wantTs, encFps)
             val surfLatch = CountDownLatch(1)
             glHandler?.post {
                 compositor.setEncoderSurface(encSurface, w, h)
@@ -553,14 +579,14 @@ class LiveService : Service() {
         }
     }
 
-    private fun setupVideoEncoder(option: CodecOption, w: Int, h: Int, cfg: LiveConfig, wantTs: Boolean): Surface {
+    private fun setupVideoEncoder(option: CodecOption, w: Int, h: Int, cfg: LiveConfig, wantTs: Boolean, fps: Int): Surface {
         val caps = option.info.getCapabilitiesForType(option.mime)
         val clampedBps = caps.videoCapabilities.bitrateRange.clamp(cfg.videoBitrateKbps * 1000)
         val lat = TsLatency.get(cfg.tsLatencyLevel)
         val format = MediaFormat.createVideoFormat(option.mime, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, clampedBps)
-            setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, if (wantTs) lat.iFrameSec else cfg.keyframeIntervalSec)
             val cbr = caps.encoderCapabilities.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             setInteger(
@@ -570,7 +596,7 @@ class LiveService : Service() {
             )
             setLong(
                 MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,
-                if (wantTs) lat.repeatUs else (1_000_000L / cfg.fps.coerceAtLeast(10))
+                if (wantTs) lat.repeatUs else (1_000_000L / fps.coerceAtLeast(10))
             )
             if (wantTs && lat.lowLatencyHint) {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)

@@ -808,8 +808,10 @@ private fun StatsStrip(stats: LiveStats, config: LiveConfig) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                val dispW = if (stats.actualWidth > 0) stats.actualWidth else config.width
+                val dispH = if (stats.actualHeight > 0) stats.actualHeight else config.height
                 Text(
-                    "${config.width}×${config.height} · ${"%.0f".format(Locale.US, stats.actualFps)}fps · ${stats.bitrateKbps}k" +
+                    "${dispW}×${dispH} · ${"%.0f".format(Locale.US, stats.actualFps)}fps · ${stats.bitrateKbps}k" +
                         if (stats.tsClients > 0) " · ${stats.tsClients} TS" else "",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
