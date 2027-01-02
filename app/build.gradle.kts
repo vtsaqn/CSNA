@@ -10,8 +10,8 @@ android {
         applicationId = "com.myseng.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 12
-        versionName = "2.7"
+        versionCode = 13
+        versionName = "2.8"
     }
     buildFeatures { compose = true; aidl = true }
     packaging {

@@ -3,21 +3,32 @@
 package com.myseng.app.live
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -59,6 +70,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -78,6 +90,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 class LiveActivity : ComponentActivity() {
     private var liveService by mutableStateOf<LiveService?>(null)
@@ -184,6 +197,7 @@ private fun StudioLiveScreen(
     var editingLayer by remember { mutableStateOf<LiveLayer?>(null) }
     var pendingStreamType by remember { mutableStateOf<SourceType?>(null) }
     var pendingGoLiveWithProj by remember { mutableStateOf(false) }
+    var previewExpanded by remember { mutableStateOf(false) }
 
     val videoEncoders = remember { LiveCodecUtil.listVideoEncoders() }
     val audioEncoders = remember { LiveCodecUtil.listAudioEncoders() }
@@ -280,7 +294,35 @@ private fun StudioLiveScreen(
 
     val selectedLayer = layers.firstOrNull { it.id == selectedId }
 
-    Scaffold(
+    BackHandler(enabled = previewExpanded) { previewExpanded = false }
+
+    if (previewExpanded) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .systemBarsPadding()
+        ) {
+            PreviewCanvasArea(
+                config = config,
+                layers = layers,
+                selectedId = selectedId,
+                service = service,
+                onSelect = { selectedId = it },
+                onMoveResize = { updated ->
+                    service.updateLayers(layers.map { if (it.id == updated.id) updated else it })
+                },
+                onDragEnd = {
+                    service.updateLayers(layers, persistImmediately = true)
+                },
+                expanded = true,
+                onToggleExpand = { previewExpanded = false }
+            )
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                StatsStrip(stats = stats, config = config)
+            }
+        }
+    } else Scaffold(
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -370,7 +412,9 @@ private fun StudioLiveScreen(
                 },
                 onDragEnd = {
                     service.updateLayers(layers, persistImmediately = true)
-                }
+                },
+                expanded = false,
+                onToggleExpand = { previewExpanded = true }
             )
 
             // --- Thanh thông số ngắn ---
@@ -396,6 +440,12 @@ private fun StudioLiveScreen(
                         val upd = selectedLayer.copy(locked = !selectedLayer.locked)
                         service.updateLayers(layers.map { if (it.id == upd.id) upd else it }, true)
                     },
+                    onToggleInteractive = if (selectedLayer.type == SourceType.LINK) {
+                        {
+                            val upd = selectedLayer.copy(linkInteractive = !selectedLayer.linkInteractive)
+                            service.updateLayers(layers.map { if (it.id == upd.id) upd else it }, true)
+                        }
+                    } else null,
                     onDelete = {
                         service.removeLayer(selectedLayer.id)
                         selectedId = null
@@ -540,6 +590,10 @@ private fun StudioLiveScreen(
                     showAddSheet = false
                     pendingStreamType = SourceType.AUDIO_URL
                 }
+                AddSourceItem("Liên kết (trang web)", "Lớp phủ hiển thị trang web, ví dụ sanq.fun; có thể bật/tắt thao tác trên trang") {
+                    showAddSheet = false
+                    pendingStreamType = SourceType.LINK
+                }
                 AddSourceItem("Văn bản / Chữ phủ", "Thêm chữ kéo thả tự do, nền màu, bóng chữ") {
                     showAddSheet = false
                     val count = layers.count { it.type == SourceType.TEXT } + 1
@@ -574,14 +628,21 @@ private fun StudioLiveScreen(
                 pendingStreamType = null
                 val hasVideo = layers.any { it.type.isVideoStream }
                 val isAudioUrl = sType == SourceType.AUDIO_URL
+                val isLink = sType == SourceType.LINK
                 val l = LiveLayer(
                     type = sType,
-                    name = name.ifBlank { if (isAudioUrl) "Nhạc nền" else sType.label },
-                    url = url.trim(),
-                    x = if (isAudioUrl) 0f else if (hasVideo) 0.55f else 0f,
-                    y = if (isAudioUrl) 0f else if (hasVideo) 0.55f else 0f,
-                    w = if (isAudioUrl) 0.1f else if (hasVideo) 0.42f else 1f,
-                    h = if (isAudioUrl) 0.1f else if (hasVideo) 0.42f else 1f,
+                    name = name.ifBlank {
+                        when {
+                            isAudioUrl -> "Nhạc nền"
+                            isLink -> "Trang web"
+                            else -> sType.label
+                        }
+                    },
+                    url = if (isLink) normalizeLinkUrl(url) else url.trim(),
+                    x = if (isAudioUrl) 0f else if (isLink) 0f else if (hasVideo) 0.55f else 0f,
+                    y = if (isAudioUrl) 0f else if (isLink) 0f else if (hasVideo) 0.55f else 0f,
+                    w = if (isAudioUrl) 0.1f else if (isLink) 1f else if (hasVideo) 0.42f else 1f,
+                    h = if (isAudioUrl) 0.1f else if (isLink) 1f else if (hasVideo) 0.42f else 1f,
                     fitCenter = true
                 )
                 service.addLayer(l)
@@ -596,7 +657,10 @@ private fun StudioLiveScreen(
             initial = layer,
             onDismiss = { editingLayer = null },
             onSave = { updated ->
-                val bumped = updated.bump()
+                val cleaned = if (updated.type == SourceType.LINK) {
+                    updated.copy(url = normalizeLinkUrl(updated.url))
+                } else updated
+                val bumped = cleaned.bump()
                 service.updateLayers(layers.map { if (it.id == bumped.id) bumped else it }, true)
                 editingLayer = null
             }
@@ -612,178 +676,426 @@ private fun PreviewCanvasArea(
     service: LiveService,
     onSelect: (String?) -> Unit,
     onMoveResize: (LiveLayer) -> Unit,
-    onDragEnd: () -> Unit
+    onDragEnd: () -> Unit,
+    expanded: Boolean = false,
+    onToggleExpand: () -> Unit = {}
 ) {
     val ratio = config.aspectRatio().coerceIn(0.45f, 2.3f)
+    if (expanded) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .padding(4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val availW = maxWidth
+            val availH = maxHeight
+            val wide = availW > availH * ratio
+            val boxW = if (wide) availH * ratio else availW
+            val boxH = if (wide) availH else availW / ratio
+            PreviewCanvasBody(
+                config = config,
+                layers = layers,
+                selectedId = selectedId,
+                service = service,
+                onSelect = onSelect,
+                onMoveResize = onMoveResize,
+                onDragEnd = onDragEnd,
+                expanded = true,
+                onToggleExpand = onToggleExpand,
+                modifier = Modifier
+                    .size(boxW, boxH)
+                    .background(Color.Black)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            )
+        }
+    } else {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(Color.Black)
+                .padding(vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val maxPreviewHeight = if (ratio < 1f) 290.dp else 220.dp
+            PreviewCanvasBody(
+                config = config,
+                layers = layers,
+                selectedId = selectedId,
+                service = service,
+                onSelect = onSelect,
+                onMoveResize = onMoveResize,
+                onDragEnd = onDragEnd,
+                expanded = false,
+                onToggleExpand = onToggleExpand,
+                modifier = Modifier
+                    .heightIn(max = maxPreviewHeight)
+                    .aspectRatio(ratio)
+                    .background(Color.Black)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewCanvasBody(
+    config: LiveConfig,
+    layers: List<LiveLayer>,
+    selectedId: String?,
+    service: LiveService,
+    onSelect: (String?) -> Unit,
+    onMoveResize: (LiveLayer) -> Unit,
+    onDragEnd: () -> Unit,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val latestLayers by rememberUpdatedState(layers)
     val latestSelectedId by rememberUpdatedState(selectedId)
     val latestOnMoveResize by rememberUpdatedState(onMoveResize)
     val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnToggleExpand by rememberUpdatedState(onToggleExpand)
+    val previewToken = remember { longArrayOf(0L) }
 
-    Box(
-        Modifier
-            .fillMaxWidth()
+    BoxWithConstraints(
+        modifier
             .background(Color.Black)
-            .padding(vertical = 4.dp),
-        contentAlignment = Alignment.Center
+            .clipToBounds()
     ) {
-        val maxPreviewHeight = if (ratio < 1f) 290.dp else 220.dp
-        BoxWithConstraints(
+        val canvasW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val canvasH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val density = LocalDensity.current
+
+        // Mặt vẽ GPU thực từ LiveGlCompositor
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                SurfaceView(ctx).apply {
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            previewToken[0] = service.attachPreviewSurface(holder.surface, width, height)
+                        }
+
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
+                            previewToken[0] = service.attachPreviewSurface(holder.surface, w, h)
+                        }
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            service.detachPreviewSurface(previewToken[0])
+                            previewToken[0] = 0L
+                        }
+                    })
+                }
+            }
+        )
+
+        // Lớp liên kết KHÔNG cho thao tác: nằm dưới lớp chạm chọn/kéo thả để chạm vào sẽ chọn/kéo lớp.
+        layers.forEach { layer ->
+            if (layer.type == SourceType.LINK && layer.visible && !layer.linkInteractive &&
+                normalizeLinkUrl(layer.url).isNotBlank()
+            ) {
+                val leftPx = (layer.x * canvasW).roundToInt()
+                val topPx = (layer.y * canvasH).roundToInt()
+                val wDp = with(density) { (layer.w * canvasW).coerceAtLeast(16f).toDp() }
+                val hDp = with(density) { (layer.h * canvasH).coerceAtLeast(16f).toDp() }
+                LinkLayerWebView(
+                    layer = layer,
+                    service = service,
+                    canvasW = canvasW,
+                    canvasH = canvasH,
+                    isInteractive = false,
+                    modifier = Modifier
+                        .offset { IntOffset(leftPx, topPx) }
+                        .size(wDp, hDp)
+                )
+            }
+        }
+
+        // Lớp chạm chọn / kéo thả / thay đổi kích thước (trong suốt)
+        Box(
             Modifier
-                .heightIn(max = maxPreviewHeight)
-                .aspectRatio(ratio)
-                .background(Color.Black)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            val canvasW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-            val canvasH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-            val density = LocalDensity.current
-
-            // Mặt vẽ GPU thực từ LiveGlCompositor
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                service.attachPreviewSurface(holder.surface, width, height)
-                            }
-
-                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
-                                service.attachPreviewSurface(holder.surface, w, h)
-                            }
-
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                service.detachPreviewSurface()
-                            }
-                        })
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val nx = offset.x / canvasW
+                        val ny = offset.y / canvasH
+                        val hit = latestLayers.lastOrNull {
+                            it.type != SourceType.AUDIO_URL && it.visible &&
+                                nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h)
+                        }
+                        latestOnSelect(hit?.id)
                     }
                 }
-            )
-
-            // Lớp chạm chọn / kéo thả / thay đổi kích thước (trong suốt)
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures { offset ->
-                            val nx = offset.x / canvasW
-                            val ny = offset.y / canvasH
-                            val hit = latestLayers.lastOrNull {
-                                it.type != SourceType.AUDIO_URL && it.visible &&
-                                    nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h)
-                            }
-                            onSelect(hit?.id)
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        var dragTargetId: String? = null
-                        detectDragGestures(
-                            onDragStart = { start ->
-                                val nx = start.x / canvasW
-                                val ny = start.y / canvasH
-                                val currentSel = latestLayers.firstOrNull { it.id == latestSelectedId }
-                                val target = if (currentSel != null && currentSel.type != SourceType.AUDIO_URL &&
-                                    currentSel.visible && !currentSel.locked &&
-                                    nx in currentSel.x..(currentSel.x + currentSel.w) &&
-                                    ny in currentSel.y..(currentSel.y + currentSel.h)
-                                ) {
-                                    currentSel
-                                } else {
-                                    latestLayers.lastOrNull {
-                                        it.type != SourceType.AUDIO_URL && it.visible && !it.locked &&
-                                            nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h)
-                                    }
+                .pointerInput(Unit) {
+                    var dragTargetId: String? = null
+                    detectDragGestures(
+                        onDragStart = { start ->
+                            val nx = start.x / canvasW
+                            val ny = start.y / canvasH
+                            val currentSel = latestLayers.firstOrNull { it.id == latestSelectedId }
+                            val target = if (currentSel != null && currentSel.type != SourceType.AUDIO_URL &&
+                                currentSel.visible && !currentSel.locked &&
+                                nx in currentSel.x..(currentSel.x + currentSel.w) &&
+                                ny in currentSel.y..(currentSel.y + currentSel.h)
+                            ) {
+                                currentSel
+                            } else {
+                                latestLayers.lastOrNull {
+                                    it.type != SourceType.AUDIO_URL && it.visible && !it.locked &&
+                                        nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h)
                                 }
-                                dragTargetId = target?.id
-                                if (target != null) onSelect(target.id)
-                            },
-                            onDrag = { change, dragAmount ->
-                                val id = dragTargetId ?: return@detectDragGestures
-                                val layer = latestLayers.firstOrNull { it.id == id } ?: return@detectDragGestures
-                                if (layer.locked) return@detectDragGestures
-                                change.consume()
-                                val dx = dragAmount.x / canvasW
-                                val dy = dragAmount.y / canvasH
-                                latestOnMoveResize(
-                                    layer.copy(
-                                        x = (layer.x + dx).coerceIn(-0.8f, 0.96f),
-                                        y = (layer.y + dy).coerceIn(-0.8f, 0.96f)
-                                    )
-                                )
-                            },
-                            onDragEnd = {
-                                dragTargetId = null
-                                latestOnDragEnd()
-                            },
-                            onDragCancel = {
-                                dragTargetId = null
                             }
-                        )
-                    }
-            ) {
-                if (layers.none { it.visible && it.type != SourceType.AUDIO_URL }) {
-                    Text(
-                        "Nền đen · Thêm nguồn ở bên dưới",
-                        color = Color(0x88FFFFFF),
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.align(Alignment.Center)
+                            dragTargetId = target?.id
+                            if (target != null) latestOnSelect(target.id)
+                        },
+                        onDrag = { change, dragAmount ->
+                            val id = dragTargetId ?: return@detectDragGestures
+                            val layer = latestLayers.firstOrNull { it.id == id } ?: return@detectDragGestures
+                            if (layer.locked) return@detectDragGestures
+                            change.consume()
+                            val dx = dragAmount.x / canvasW
+                            val dy = dragAmount.y / canvasH
+                            latestOnMoveResize(
+                                layer.copy(
+                                    x = (layer.x + dx).coerceIn(-0.8f, 0.96f),
+                                    y = (layer.y + dy).coerceIn(-0.8f, 0.96f)
+                                )
+                            )
+                        },
+                        onDragEnd = {
+                            dragTargetId = null
+                            latestOnDragEnd()
+                        },
+                        onDragCancel = {
+                            dragTargetId = null
+                        }
                     )
                 }
+        )
 
-                // Khung chọn + tay nắm thay đổi kích thước cho lớp đang chọn
-                val sel = layers.firstOrNull { it.id == selectedId && it.visible && it.type != SourceType.AUDIO_URL }
-                if (sel != null) {
-                    val leftPx = (sel.x * canvasW).roundToInt()
-                    val topPx = (sel.y * canvasH).roundToInt()
-                    val widthDp = with(density) { (sel.w * canvasW).coerceAtLeast(16f).toDp() }
-                    val heightDp = with(density) { (sel.h * canvasH).coerceAtLeast(16f).toDp() }
-                    val accent = if (sel.locked) Color(0xFFFFAB00) else MaterialTheme.colorScheme.primary
+        // Lớp liên kết ĐƯỢC phép thao tác: nằm trên lớp chạm để WebView nhận trực tiếp cuộn/bấm.
+        layers.forEach { layer ->
+            if (layer.type == SourceType.LINK && layer.visible && layer.linkInteractive &&
+                normalizeLinkUrl(layer.url).isNotBlank()
+            ) {
+                val leftPx = (layer.x * canvasW).roundToInt()
+                val topPx = (layer.y * canvasH).roundToInt()
+                val wDp = with(density) { (layer.w * canvasW).coerceAtLeast(16f).toDp() }
+                val hDp = with(density) { (layer.h * canvasH).coerceAtLeast(16f).toDp() }
+                LinkLayerWebView(
+                    layer = layer,
+                    service = service,
+                    canvasW = canvasW,
+                    canvasH = canvasH,
+                    isInteractive = true,
+                    modifier = Modifier
+                        .offset { IntOffset(leftPx, topPx) }
+                        .size(wDp, hDp)
+                )
+            }
+        }
 
-                    Box(
-                        Modifier
-                            .offset { IntOffset(leftPx, topPx) }
-                            .size(widthDp, heightDp)
-                            .border(2.dp, accent, RoundedCornerShape(2.dp))
-                    ) {
-                        Text(
-                            "${sel.name} ${(sel.x * 100).roundToInt()}%,${(sel.y * 100).roundToInt()}%",
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .background(accent.copy(alpha = 0.85f), RoundedCornerShape(bottomEnd = 4.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
+        // Khung chọn, tay nắm, gợi ý và nút phóng to
+        Box(Modifier.fillMaxSize()) {
+            if (layers.none { it.visible && it.type != SourceType.AUDIO_URL }) {
+                Text(
+                    "Nền đen · Thêm nguồn ở bên dưới",
+                    color = Color(0x88FFFFFF),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+
+            // Khung chọn + tay nắm thay đổi kích thước cho lớp đang chọn
+            val sel = layers.firstOrNull { it.id == selectedId && it.visible && it.type != SourceType.AUDIO_URL }
+            if (sel != null) {
+                val leftPx = (sel.x * canvasW).roundToInt()
+                val topPx = (sel.y * canvasH).roundToInt()
+                val widthDp = with(density) { (sel.w * canvasW).coerceAtLeast(16f).toDp() }
+                val heightDp = with(density) { (sel.h * canvasH).coerceAtLeast(16f).toDp() }
+                val accent = if (sel.locked) Color(0xFFFFAB00) else MaterialTheme.colorScheme.primary
+
+                Box(
+                    Modifier
+                        .offset { IntOffset(leftPx, topPx) }
+                        .size(widthDp, heightDp)
+                        .border(2.dp, accent, RoundedCornerShape(2.dp))
+                ) {
+                    Text(
+                        "${sel.name} ${(sel.x * 100).roundToInt()}%,${(sel.y * 100).roundToInt()}%" +
+                            if (sel.type == SourceType.LINK) (if (sel.linkInteractive) " · Thao tác" else " · Khóa chạm") else "",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .background(accent.copy(alpha = 0.85f), RoundedCornerShape(bottomEnd = 4.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                    if (!sel.locked) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .offset(x = 8.dp, y = 8.dp)
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                                .border(2.dp, Color.White, CircleShape)
+                                .pointerInput(sel.id) {
+                                    detectDragGestures(
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            val cur = latestLayers.firstOrNull { it.id == sel.id }
+                                                ?: return@detectDragGestures
+                                            val nw = (cur.w + amount.x / canvasW).coerceIn(0.08f, 1.8f)
+                                            val nh = (cur.h + amount.y / canvasH).coerceIn(0.06f, 1.8f)
+                                            latestOnMoveResize(cur.copy(w = nw, h = nh))
+                                        },
+                                        onDragEnd = { latestOnDragEnd() }
+                                    )
+                                }
                         )
-                        if (!sel.locked) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .offset(x = 8.dp, y = 8.dp)
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(accent)
-                                    .border(2.dp, Color.White, CircleShape)
-                                    .pointerInput(sel.id) {
-                                        detectDragGestures(
-                                            onDrag = { change, amount ->
-                                                change.consume()
-                                                val cur = latestLayers.firstOrNull { it.id == sel.id }
-                                                    ?: return@detectDragGestures
-                                                val nw = (cur.w + amount.x / canvasW).coerceIn(0.08f, 1.8f)
-                                                val nh = (cur.h + amount.y / canvasH).coerceIn(0.06f, 1.8f)
-                                                latestOnMoveResize(cur.copy(w = nw, h = nh))
-                                            },
-                                            onDragEnd = { latestOnDragEnd() }
-                                        )
-                                    }
-                            )
-                        }
                     }
                 }
             }
+
+            // Nút phóng to / thu nhỏ preview
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0x99000000))
+                    .clickable { latestOnToggleExpand() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    if (expanded) "Thu nhỏ" else "Phóng to",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+private class LinkOverlayWebView(context: Context) : WebView(context) {
+    var interactive: Boolean = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!interactive) return false
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!interactive) return false
+        return super.onTouchEvent(event)
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (!interactive) return false
+        return super.onInterceptTouchEvent(event)
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LinkLayerWebView(
+    layer: LiveLayer,
+    service: LiveService,
+    canvasW: Float,
+    canvasH: Float,
+    isInteractive: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val normUrl = remember(layer.url) { normalizeLinkUrl(layer.url) }
+    var webView by remember { mutableStateOf<LinkOverlayWebView?>(null) }
+    val latestLayer by rememberUpdatedState(layer)
+    if (normUrl.isBlank()) return
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            LinkOverlayWebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.databaseEnabled = true
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                // Lớp software để có thể vẽ WebView ra Bitmap gửi vào bộ ghép GPU.
+                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                setBackgroundColor(AndroidColor.WHITE)
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                }
+                webChromeClient = WebChromeClient()
+                interactive = isInteractive
+                tag = normUrl
+                loadUrl(normUrl)
+                webView = this
+            }
+        },
+        update = { view ->
+            view.interactive = isInteractive
+            view.alpha = layer.opacity.coerceIn(0f, 1f)
+            if (view.tag != normUrl) {
+                view.tag = normUrl
+                view.loadUrl(normUrl)
+            }
+        },
+        onRelease = { view ->
+            if (webView === view) webView = null
+            runCatching {
+                view.stopLoading()
+                view.loadUrl("about:blank")
+                view.destroy()
+            }
+        }
+    )
+
+    val wv = webView
+    LaunchedEffect(wv, normUrl) {
+        val view = wv ?: return@LaunchedEffect
+        while (true) {
+            val vw = view.width
+            val vh = view.height
+            if (vw > 0 && vh > 0) {
+                val curLayer = latestLayer
+                val cfg = service.config.value
+                val st = service.stats.value
+                val outW = if (st.isLive && st.actualWidth > 0) st.actualWidth else cfg.width
+                val outH = if (st.isLive && st.actualHeight > 0) st.actualHeight else cfg.height
+                var bmpW = (curLayer.w * outW).roundToInt().coerceIn(64, 1280)
+                var bmpH = (curLayer.h * outH).roundToInt().coerceIn(64, 1280)
+                val aspect = vw.toFloat() / vh.toFloat()
+                if (bmpW.toFloat() / bmpH.toFloat() > aspect) {
+                    bmpW = (bmpH * aspect).roundToInt().coerceAtLeast(64)
+                } else {
+                    bmpH = (bmpW / aspect).roundToInt().coerceAtLeast(64)
+                }
+                if (bmpW > 1280 || bmpH > 1280) {
+                    val k = 1280f / maxOf(bmpW, bmpH)
+                    bmpW = (bmpW * k).roundToInt().coerceAtLeast(64)
+                    bmpH = (bmpH * k).roundToInt().coerceAtLeast(64)
+                }
+                val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                val c = Canvas(bmp)
+                c.scale(bmpW / vw.toFloat(), bmpH / vh.toFloat())
+                val ok = runCatching { view.draw(c) }.isSuccess
+                if (ok) {
+                    service.submitLinkFrame(curLayer.id, bmp)
+                } else {
+                    runCatching { bmp.recycle() }
+                }
+            }
+            delay(130L)
         }
     }
 }
@@ -838,6 +1150,7 @@ private fun SelectedLayerToolbar(
     onFitFull: () -> Unit,
     onEdit: () -> Unit,
     onToggleLock: () -> Unit,
+    onToggleInteractive: (() -> Unit)?,
     onDelete: () -> Unit
 ) {
     Row(
@@ -853,6 +1166,18 @@ private fun SelectedLayerToolbar(
         })
         AssistChip(onClick = onCenter, label = { Text("Giữa") })
         AssistChip(onClick = onFitFull, label = { Text("Toàn màn") })
+        if (layer.type == SourceType.LINK && onToggleInteractive != null) {
+            FilterChip(
+                selected = layer.linkInteractive,
+                onClick = onToggleInteractive,
+                label = {
+                    Text(
+                        if (layer.linkInteractive) "Thao tác trang: Bật" else "Thao tác trang: Tắt",
+                        fontSize = 12.sp
+                    )
+                }
+            )
+        }
         AssistChip(onClick = onToggleLock, label = { Text(if (layer.locked) "Mở khóa" else "Khóa") }, leadingIcon = {
             Icon(Icons.Default.Lock, null, Modifier.size(16.dp))
         })
@@ -904,7 +1229,7 @@ private fun SourcesTab(
         if (displayLayers.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "Chưa có nguồn nào.\nBạn vẫn có thể bấm LIVE ngay (phát nền đen), hoặc thêm màn hình, camera, RTSP, HLS, live.ts, nhạc nền, chữ và ảnh.",
+                    "Chưa có nguồn nào.\nBạn vẫn có thể bấm LIVE ngay (phát nền đen), hoặc thêm màn hình, camera, RTSP, HLS, live.ts, nhạc nền, liên kết trang web, chữ và ảnh.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -966,6 +1291,8 @@ private fun SourcesTab(
                                         SourceType.CAMERA -> "Camera ${if (layer.cameraFacing == 1) "trước" else "sau"} · ${status?.label ?: ""}"
                                         SourceType.AUDIO_URL -> "Nhạc nền · ${status?.label ?: ""} · ${layer.url}"
                                         SourceType.IMAGE -> "Ảnh lớp phủ"
+                                        SourceType.LINK ->
+                                            "Liên kết · ${if (layer.linkInteractive) "Thao tác: Bật" else "Thao tác: Tắt"} · ${layer.url}"
                                     }
                                     Text(
                                         sub,
@@ -1492,13 +1819,22 @@ private fun AddStreamUrlDialog(
     onDismiss: () -> Unit,
     onAdd: (String, String) -> Unit
 ) {
-    var name by remember { mutableStateOf(if (type == SourceType.AUDIO_URL) "Nhạc nền" else type.label) }
+    var name by remember {
+        mutableStateOf(
+            when (type) {
+                SourceType.AUDIO_URL -> "Nhạc nền"
+                SourceType.LINK -> "Trang web"
+                else -> type.label
+            }
+        )
+    }
     var url by remember {
         mutableStateOf(
             when (type) {
                 SourceType.RTSP -> "rtsp://"
                 SourceType.HLS -> "https://"
                 SourceType.AUDIO_URL -> "https://"
+                SourceType.LINK -> "https://"
                 else -> "http://"
             }
         )
@@ -1518,13 +1854,22 @@ private fun AddStreamUrlDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text(if (type == SourceType.AUDIO_URL) "Đường dẫn âm thanh (MP3, M4A, OGG…)" else "Đường dẫn luồng") },
+                    label = {
+                        Text(
+                            when (type) {
+                                SourceType.AUDIO_URL -> "Đường dẫn âm thanh (MP3, M4A, OGG…)"
+                                SourceType.LINK -> "Địa chỉ trang web (ví dụ sanq.fun)"
+                                else -> "Đường dẫn luồng"
+                            }
+                        )
+                    },
                     placeholder = {
                         Text(
                             when (type) {
                                 SourceType.RTSP -> "rtsp://ip:8554/stream"
                                 SourceType.HLS -> "https://example.com/live.m3u8"
                                 SourceType.AUDIO_URL -> "https://example.com/example.mp3"
+                                SourceType.LINK -> "sanq.fun"
                                 else -> "http://192.168.1.10:8080/live.ts"
                             }
                         )
@@ -1532,12 +1877,22 @@ private fun AddStreamUrlDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (type == SourceType.LINK) {
+                    Text(
+                        "Nhập sanq.fun hoặc https://sanq.fun — app tự thêm https:// nếu thiếu. Sau khi thêm có thể bật/tắt thao tác trên trang.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         },
         confirmButton = {
+            val canAdd = if (type == SourceType.LINK) {
+                normalizeLinkUrl(url).length > 9
+            } else url.trim().length > 7
             Button(
                 onClick = { onAdd(name, url) },
-                enabled = url.trim().length > 7
+                enabled = canAdd
             ) { Text("Thêm") }
         },
         dismissButton = {
@@ -1618,6 +1973,40 @@ private fun EditLayerDialog(
                     VolumeSlider("Âm lượng nhạc nền", layer.audioVolume) {
                         layer = layer.copy(audioVolume = it)
                     }
+                }
+
+                if (layer.type == SourceType.LINK) {
+                    OutlinedTextField(
+                        value = layer.url,
+                        onValueChange = { layer = layer.copy(url = it) },
+                        label = { Text("Địa chỉ trang web") },
+                        placeholder = { Text("https://sanq.fun") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Cho phép thao tác vào trang", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                if (layer.linkInteractive) {
+                                    "Đang bật: chạm, cuộn, bấm trực tiếp trên trang trong preview."
+                                } else {
+                                    "Đang tắt: chạm vào lớp để chọn, kéo thả hoặc đổi kích thước như bình thường."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = layer.linkInteractive,
+                            onCheckedChange = { layer = layer.copy(linkInteractive = it) }
+                        )
+                    }
+                    Text(
+                        "Trang web luôn được đưa vào luồng phát. Bật thao tác khi cần cuộn/bấm để hiển thị nội dung mong muốn, sau đó có thể tắt lại để kéo thả lớp.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (layer.type == SourceType.TEXT) {

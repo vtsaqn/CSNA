@@ -14,7 +14,21 @@ enum class SourceType(val label: String, val isVideoStream: Boolean) {
     CAMERA("Camera", true),
     IMAGE("Hình ảnh", false),
     TEXT("Văn bản", false),
-    AUDIO_URL("Nhạc nền (URL)", false)
+    AUDIO_URL("Nhạc nền (URL)", false),
+    LINK("Liên kết", false)
+}
+
+/** Chuẩn hóa địa chỉ trang web: "sanq.fun" -> "https://sanq.fun". */
+fun normalizeLinkUrl(raw: String): String {
+    val t = raw.trim()
+    if (t.isEmpty()) return ""
+    val lower = t.lowercase()
+    return when {
+        lower.startsWith("http://") || lower.startsWith("https://") ||
+            lower.startsWith("file://") || lower.startsWith("about:") -> t
+        t.startsWith("//") -> "https:$t"
+        else -> "https://$t"
+    }
 }
 
 enum class SourceStatus(val label: String) {
@@ -61,6 +75,7 @@ data class LiveLayer(
     val audioEnabled: Boolean = true,
     val audioVolume: Float = 1f,
     val cameraFacing: Int = 0,
+    val linkInteractive: Boolean = false,
     val version: Long = 1L
 ) {
     fun bump(): LiveLayer = copy(version = version + 1L)
@@ -86,6 +101,7 @@ data class LiveLayer(
         put("audioEnabled", audioEnabled)
         put("audioVolume", audioVolume.toDouble())
         put("cameraFacing", cameraFacing)
+        put("linkInteractive", linkInteractive)
     }
 
     companion object {
@@ -111,7 +127,8 @@ data class LiveLayer(
                 fitCenter = o.optBoolean("fitCenter", true),
                 audioEnabled = o.optBoolean("audioEnabled", true),
                 audioVolume = o.optDouble("audioVolume", 1.0).toFloat().coerceIn(0f, 2f),
-                cameraFacing = o.optInt("cameraFacing", 0).coerceIn(0, 1)
+                cameraFacing = o.optInt("cameraFacing", 0).coerceIn(0, 1),
+                linkInteractive = o.optBoolean("linkInteractive", false)
             )
         }.getOrNull()
     }

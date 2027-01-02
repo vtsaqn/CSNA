@@ -84,6 +84,8 @@ class LiveGlCompositor {
 
     private val oesEntries = ConcurrentHashMap<String, OesEntry>()
     private val tex2dEntries = HashMap<String, Tex2dEntry>()
+    // Khung hình mới nhất của lớp Liên kết (WebView vẽ ra Bitmap), do luồng UI gửi sang.
+    private val pendingLinkFrames = ConcurrentHashMap<String, Bitmap>()
     private val identityMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private val quadVertices = FloatArray(8)
     private val quadBuffer: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
@@ -227,6 +229,18 @@ class LiveGlCompositor {
 
     fun markInputOffline(layerId: String) {
         oesEntries[layerId]?.hasFrame = false
+    }
+
+    /** Gửi ảnh chụp WebView mới nhất cho lớp liên kết; compositor sẽ tự tải lên GPU và giải phóng bitmap cũ. */
+    fun submitLinkFrame(layerId: String, bitmap: Bitmap) {
+        if (bitmap.isRecycled) return
+        val old = pendingLinkFrames.put(layerId, bitmap)
+        if (old != null && old !== bitmap && !old.isRecycled) runCatching { old.recycle() }
+    }
+
+    fun dropLinkFrame(layerId: String) {
+        val old = pendingLinkFrames.remove(layerId)
+        if (old != null && !old.isRecycled) runCatching { old.recycle() }
     }
 
     fun releaseInputSurface(layerId: String) {
@@ -377,6 +391,17 @@ class LiveGlCompositor {
             if (layer.type.isVideoStream) continue
             aliveIds.add(layer.id)
             val existing = tex2dEntries[layer.id]
+            if (layer.type == SourceType.LINK) {
+                // Mỗi frame chụp từ WebView được gửi sang qua pendingLinkFrames.
+                val bmp = pendingLinkFrames.remove(layer.id) ?: continue
+                if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
+                    runCatching { bmp.recycle() }
+                    continue
+                }
+                uploadOverlayTexture(layer, existing, bmp)
+                runCatching { bmp.recycle() }
+                continue
+            }
             if (existing != null && existing.version == layer.version) continue
 
             val bmp = when (layer.type) {
@@ -384,22 +409,8 @@ class LiveGlCompositor {
                 SourceType.IMAGE -> decodeImageBitmap(layer.imagePath, max(canvasW, canvasH))
                 else -> null
             } ?: continue
-
-            if (existing != null) {
-                GLES20.glDeleteTextures(1, intArrayOf(existing.texId), 0)
-            }
-            val ids = IntArray(1)
-            GLES20.glGenTextures(1, ids, 0)
-            val texId = ids[0]
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
-            tex2dEntries[layer.id] = Tex2dEntry(texId, layer.version, bmp.width, bmp.height)
-            bmp.recycle()
+            uploadOverlayTexture(layer, existing, bmp)
+            runCatching { bmp.recycle() }
         }
         val iter = tex2dEntries.entries.iterator()
         while (iter.hasNext()) {
@@ -409,6 +420,31 @@ class LiveGlCompositor {
                 iter.remove()
             }
         }
+        val pendingIter = pendingLinkFrames.entries.iterator()
+        while (pendingIter.hasNext()) {
+            val (id, bmp) = pendingIter.next()
+            if (id !in aliveIds) {
+                pendingIter.remove()
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
+            }
+        }
+    }
+
+    private fun uploadOverlayTexture(layer: LiveLayer, existing: Tex2dEntry?, bmp: Bitmap) {
+        if (existing != null) {
+            GLES20.glDeleteTextures(1, intArrayOf(existing.texId), 0)
+        }
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        val texId = ids[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+        tex2dEntries[layer.id] = Tex2dEntry(texId, layer.version, bmp.width, bmp.height)
     }
 
     private fun renderTextBitmap(layer: LiveLayer, canvasW: Int, canvasH: Int): Bitmap {
@@ -479,6 +515,10 @@ class LiveGlCompositor {
             runCatching { GLES20.glDeleteTextures(1, intArrayOf(it.texId), 0) }
         }
         tex2dEntries.clear()
+        pendingLinkFrames.values.forEach { bmp ->
+            if (!bmp.isRecycled) runCatching { bmp.recycle() }
+        }
+        pendingLinkFrames.clear()
         setEncoderSurface(null, encoderW, encoderH)
         setPreviewSurface(null, 0, 0)
         if (progOes != 0) GLES20.glDeleteProgram(progOes)

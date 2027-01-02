@@ -10,6 +10,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -79,6 +80,7 @@ class LiveService : Service() {
     private var isLive = false
     @Volatile
     private var hasPreviewSurface = false
+    private val previewToken = AtomicLong(0L)
 
     private var videoEncoder: MediaCodec? = null
     private var videoEncoderThread: HandlerThread? = null
@@ -289,23 +291,36 @@ class LiveService : Service() {
         glHandler?.removeCallbacks(renderTick)
     }
 
-    fun attachPreviewSurface(surface: Surface, width: Int, height: Int) {
+    fun attachPreviewSurface(surface: Surface, width: Int, height: Int): Long {
+        val token = previewToken.incrementAndGet()
         hasPreviewSurface = true
         glHandler?.post {
-            compositor.setPreviewSurface(surface, width, height)
+            if (previewToken.get() == token) {
+                compositor.setPreviewSurface(surface, width, height)
+            }
         }
         ensureRenderLoop()
+        return token
     }
 
-    fun detachPreviewSurface() {
+    fun detachPreviewSurface(token: Long) {
+        // Bỏ qua sự kiện destroy của SurfaceView cũ nếu đã có preview mới (vd. khi phóng to/thu nhỏ preview).
+        if (token == 0L || previewToken.get() != token) return
         hasPreviewSurface = false
         val latch = CountDownLatch(1)
         glHandler?.post {
-            compositor.setPreviewSurface(null, 0, 0)
+            if (previewToken.get() == token) {
+                compositor.setPreviewSurface(null, 0, 0)
+            }
             latch.countDown()
         }
         latch.await(500, TimeUnit.MILLISECONDS)
         if (!isLive) stopRenderLoop()
+    }
+
+    /** Nhận khung hình chụp từ WebView của lớp Liên kết để đưa vào luồng phát. */
+    fun submitLinkFrame(layerId: String, bitmap: Bitmap) {
+        compositor.submitLinkFrame(layerId, bitmap)
     }
 
     fun updateConfig(newConfig: LiveConfig) {
