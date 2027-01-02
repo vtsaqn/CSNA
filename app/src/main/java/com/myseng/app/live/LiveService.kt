@@ -178,7 +178,7 @@ class LiveService : Service() {
                 actualFps = fps,
                 actualWidth = actualWidth,
                 actualHeight = actualHeight,
-                targetFps = if (isLive) liveFps else cfg.fps,
+                targetFps = if (isLive) liveFps else _config.value.fps,
                 bitrateKbps = (bps / 1000L).toInt(),
                 uptimeSec = uptime,
                 droppedFrames = rtmpPublisher?.droppedFrames?.get() ?: 0L,
