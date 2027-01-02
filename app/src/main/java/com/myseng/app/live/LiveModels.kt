@@ -76,6 +76,16 @@ data class LiveLayer(
     val audioVolume: Float = 1f,
     val cameraFacing: Int = 0,
     val linkInteractive: Boolean = false,
+    val chromaKeyEnabled: Boolean = false,
+    val chromaKeyColor: Int = 0xFF00FF00.toInt(),
+    val chromaKeySimilarity: Float = 0.35f,
+    val chromaKeySmoothness: Float = 0.1f,
+    val cropX: Float = 0f,
+    val cropY: Float = 0f,
+    val cropW: Float = 1f,
+    val cropH: Float = 1f,
+    val cropAspectW: Float = 0f,
+    val cropAspectH: Float = 0f,
     val version: Long = 1L
 ) {
     fun bump(): LiveLayer = copy(version = version + 1L)
@@ -102,6 +112,16 @@ data class LiveLayer(
         put("audioVolume", audioVolume.toDouble())
         put("cameraFacing", cameraFacing)
         put("linkInteractive", linkInteractive)
+        put("chromaKeyEnabled", chromaKeyEnabled)
+        put("chromaKeyColor", chromaKeyColor)
+        put("chromaKeySimilarity", chromaKeySimilarity.toDouble())
+        put("chromaKeySmoothness", chromaKeySmoothness.toDouble())
+        put("cropX", cropX.toDouble())
+        put("cropY", cropY.toDouble())
+        put("cropW", cropW.toDouble())
+        put("cropH", cropH.toDouble())
+        put("cropAspectW", cropAspectW.toDouble())
+        put("cropAspectH", cropAspectH.toDouble())
     }
 
     companion object {
@@ -128,8 +148,23 @@ data class LiveLayer(
                 audioEnabled = o.optBoolean("audioEnabled", true),
                 audioVolume = o.optDouble("audioVolume", 1.0).toFloat().coerceIn(0f, 2f),
                 cameraFacing = o.optInt("cameraFacing", 0).coerceIn(0, 1),
-                linkInteractive = o.optBoolean("linkInteractive", false)
-            )
+                linkInteractive = o.optBoolean("linkInteractive", false),
+                chromaKeyEnabled = o.optBoolean("chromaKeyEnabled", false),
+                chromaKeyColor = o.optInt("chromaKeyColor", 0xFF00FF00.toInt()),
+                chromaKeySimilarity = o.optDouble("chromaKeySimilarity", 0.35).toFloat().coerceIn(0f, 1f),
+                chromaKeySmoothness = o.optDouble("chromaKeySmoothness", 0.1).toFloat().coerceIn(0f, 0.5f),
+                cropX = o.optDouble("cropX", 0.0).toFloat().coerceIn(0f, 0.96f),
+                cropY = o.optDouble("cropY", 0.0).toFloat().coerceIn(0f, 0.96f),
+                cropW = o.optDouble("cropW", 1.0).toFloat().coerceIn(0.02f, 1f),
+                cropH = o.optDouble("cropH", 1.0).toFloat().coerceIn(0.02f, 1f),
+                cropAspectW = o.optDouble("cropAspectW", 0.0).toFloat().coerceAtLeast(0f),
+                cropAspectH = o.optDouble("cropAspectH", 0.0).toFloat().coerceAtLeast(0f)
+            ).let { l ->
+                // Đảm bảo vùng crop luôn nằm trong khung ảnh gốc
+                val w = l.cropW.coerceAtMost(1f - l.cropX).coerceAtLeast(0.02f)
+                val h = l.cropH.coerceAtMost(1f - l.cropY).coerceAtLeast(0.02f)
+                l.copy(cropW = w, cropH = h)
+            }
         }.getOrNull()
     }
 }

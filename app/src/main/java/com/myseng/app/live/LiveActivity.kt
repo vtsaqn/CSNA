@@ -181,6 +181,15 @@ private val BG_COLORS = listOf(
     0xCCFFFFFF.toInt()
 )
 
+private val CHROMA_KEY_COLORS = listOf(
+    0xFF00FF00.toInt(), // xanh lá
+    0xFF0000FF.toInt(), // xanh dương
+    0xFFFF00FF.toInt(), // hồng tím
+    0xFF00FFFF.toInt(), // xanh ngọc
+    0xFFFF0000.toInt(), // đỏ
+    0xFFFFFF00.toInt()  // vàng
+)
+
 @Composable
 private fun StudioLiveScreen(
     service: LiveService,
@@ -655,6 +664,7 @@ private fun StudioLiveScreen(
     editingLayer?.let { layer ->
         EditLayerDialog(
             initial = layer,
+            config = config,
             onDismiss = { editingLayer = null },
             onSave = { updated ->
                 val cleaned = if (updated.type == SourceType.LINK) {
@@ -1901,13 +1911,64 @@ private fun AddStreamUrlDialog(
     )
 }
 
+private fun sourceAspectForLayer(layer: LiveLayer, config: LiveConfig): Float {
+    if (layer.type == SourceType.IMAGE && layer.imagePath.isNotBlank()) {
+        runCatching {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(layer.imagePath, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                return (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.05f, 20f)
+            }
+        }
+    }
+    val boxAspect = (layer.w * config.aspectRatio()) / layer.h.coerceAtLeast(0.01f)
+    return boxAspect.coerceIn(0.1f, 10f)
+}
+
+private fun cropForAspectCentered(srcAspect: Float, ratio: Float): FloatArray {
+    val cw: Float
+    val ch: Float
+    if (srcAspect > ratio) {
+        cw = ratio / srcAspect
+        ch = 1f
+    } else {
+        cw = 1f
+        ch = srcAspect / ratio
+    }
+    return floatArrayOf((1f - cw) / 2f, (1f - ch) / 2f, cw, ch)
+}
+
+private fun maxCropDimsForAspect(srcAspect: Float, ratio: Float): Pair<Float, Float> =
+    if (srcAspect > ratio) Pair(ratio / srcAspect, 1f) else Pair(1f, srcAspect / ratio)
+
 @Composable
 private fun EditLayerDialog(
     initial: LiveLayer,
+    config: LiveConfig,
     onDismiss: () -> Unit,
     onSave: (LiveLayer) -> Unit
 ) {
     var layer by remember { mutableStateOf(initial) }
+    val srcAspect = remember(initial.id, initial.imagePath, initial.type, initial.w, initial.h, config.width, config.height) {
+        sourceAspectForLayer(initial, config)
+    }
+    var showCustomCrop by remember { mutableStateOf(false) }
+    var customRatioW by remember {
+        mutableStateOf(
+            if (initial.cropAspectW > 0f) {
+                val r = initial.cropAspectW
+                if (r == r.roundToInt().toFloat()) r.roundToInt().toString() else "%.2f".format(Locale.US, r)
+            } else "16"
+        )
+    }
+    var customRatioH by remember {
+        mutableStateOf(
+            if (initial.cropAspectH > 0f) {
+                val r = initial.cropAspectH
+                if (r == r.roundToInt().toFloat()) r.roundToInt().toString() else "%.2f".format(Locale.US, r)
+            } else "9"
+        )
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Chỉnh sửa: ${initial.type.label}") },
@@ -2029,6 +2090,244 @@ private fun EditLayerDialog(
                     ColorRow(TEXT_COLORS, layer.textColor) { layer = layer.copy(textColor = it) }
                     Text("Màu nền hộp", style = MaterialTheme.typography.labelMedium)
                     ColorRow(BG_COLORS, layer.bgColor) { layer = layer.copy(bgColor = it) }
+                }
+
+                if (layer.type != SourceType.AUDIO_URL && layer.type != SourceType.LINK) {
+                    HorizontalDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Chroma key (xóa nền theo màu)", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Biến màu nền đã chọn thành trong suốt khi phát",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = layer.chromaKeyEnabled,
+                            onCheckedChange = { layer = layer.copy(chromaKeyEnabled = it) }
+                        )
+                    }
+                    if (layer.chromaKeyEnabled) {
+                        Text("Màu nền cần xóa", style = MaterialTheme.typography.labelMedium)
+                        ColorRow(CHROMA_KEY_COLORS, layer.chromaKeyColor) { layer = layer.copy(chromaKeyColor = it) }
+                        Column {
+                            Text("Độ tương đồng: ${(layer.chromaKeySimilarity * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = layer.chromaKeySimilarity.coerceIn(0f, 1f),
+                                onValueChange = { layer = layer.copy(chromaKeySimilarity = it) },
+                                valueRange = 0f..1f
+                            )
+                        }
+                        Column {
+                            Text("Độ mượt viền: ${(layer.chromaKeySmoothness * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = layer.chromaKeySmoothness.coerceIn(0f, 0.5f),
+                                onValueChange = { layer = layer.copy(chromaKeySmoothness = it) },
+                                valueRange = 0f..0.5f
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+                    Text("Crop (cắt khung hình)", style = MaterialTheme.typography.bodySmall)
+                    Text("Tỉ lệ crop", style = MaterialTheme.typography.labelMedium)
+                    val cropPresets = listOf(
+                        Triple("Gốc", srcAspect, 1f),
+                        Triple("16:9", 16f, 9f),
+                        Triple("19.5:9", 19.5f, 9f),
+                        Triple("21:9", 21f, 9f),
+                        Triple("4:3", 4f, 3f),
+                        Triple("3:4", 3f, 4f),
+                        Triple("3:2", 3f, 2f),
+                        Triple("2:3", 2f, 3f),
+                        Triple("1:1", 1f, 1f),
+                        Triple("9:16", 9f, 16f)
+                    )
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val isFreeCrop = layer.cropAspectW <= 0f || layer.cropAspectH <= 0f
+                        FilterChip(
+                            selected = isFreeCrop,
+                            onClick = { layer = layer.copy(cropAspectW = 0f, cropAspectH = 0f) },
+                            label = { Text("Tự do", fontSize = 12.sp) }
+                        )
+                        cropPresets.forEach { (label, pw, ph) ->
+                            val presetRatio = pw / ph
+                            val curRatio = if (layer.cropAspectH > 0f) layer.cropAspectW / layer.cropAspectH else -1f
+                            FilterChip(
+                                selected = !isFreeCrop && kotlin.math.abs(curRatio - presetRatio) < 0.01f,
+                                onClick = {
+                                    val c = cropForAspectCentered(srcAspect, presetRatio)
+                                    layer = layer.copy(
+                                        cropX = c[0], cropY = c[1], cropW = c[2], cropH = c[3],
+                                        cropAspectW = pw, cropAspectH = ph
+                                    )
+                                },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                        FilterChip(
+                            selected = showCustomCrop,
+                            onClick = { showCustomCrop = !showCustomCrop },
+                            label = { Text("Tùy chỉnh", fontSize = 12.sp) }
+                        )
+                    }
+                    if (showCustomCrop) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = customRatioW,
+                                onValueChange = { v -> customRatioW = v.filter { it.isDigit() || it == '.' || it == ',' } },
+                                label = { Text("Tỉ lệ W") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(":")
+                            OutlinedTextField(
+                                value = customRatioH,
+                                onValueChange = { v -> customRatioH = v.filter { it.isDigit() || it == '.' || it == ',' } },
+                                label = { Text("Tỉ lệ H") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val rw = customRatioW.replace(',', '.').toFloatOrNull()
+                                val rh = customRatioH.replace(',', '.').toFloatOrNull()
+                                if (rw != null && rh != null && rw > 0f && rh > 0f) {
+                                    val c = cropForAspectCentered(srcAspect, rw / rh)
+                                    layer = layer.copy(
+                                        cropX = c[0], cropY = c[1], cropW = c[2], cropH = c[3],
+                                        cropAspectW = rw, cropAspectH = rh
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Áp dụng tỉ lệ tùy chỉnh") }
+                    }
+
+                    val cropLocked = layer.cropAspectW > 0f && layer.cropAspectH > 0f
+                    if (cropLocked) {
+                        val ratio = layer.cropAspectW / layer.cropAspectH
+                        val (maxW, maxH) = maxCropDimsForAspect(srcAspect, ratio)
+                        val curW = layer.cropW.coerceIn(0.02f, maxW.coerceAtLeast(0.02f))
+                        val curH = layer.cropH.coerceIn(0.02f, maxH.coerceAtLeast(0.02f))
+                        val zoom = (maxW / curW).coerceIn(1f, 4f)
+                        val tx = if (1f - curW > 0.0005f) (layer.cropX / (1f - curW)).coerceIn(0f, 1f) else 0.5f
+                        val ty = if (1f - curH > 0.0005f) (layer.cropY / (1f - curH)).coerceIn(0f, 1f) else 0.5f
+                        Column {
+                            Text("Thu phóng crop: ${"%.2f".format(Locale.US, zoom)}x", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = zoom,
+                                onValueChange = { z ->
+                                    val nw = (maxW / z).coerceAtLeast(0.02f)
+                                    val nh = (maxH / z).coerceAtLeast(0.02f)
+                                    val ntx = if (1f - layer.cropW > 0.0005f) (layer.cropX / (1f - layer.cropW)).coerceIn(0f, 1f) else 0.5f
+                                    val nty = if (1f - layer.cropH > 0.0005f) (layer.cropY / (1f - layer.cropH)).coerceIn(0f, 1f) else 0.5f
+                                    layer = layer.copy(
+                                        cropW = nw,
+                                        cropH = nh,
+                                        cropX = ((1f - nw) * ntx).coerceIn(0f, (1f - nw).coerceAtLeast(0f)),
+                                        cropY = ((1f - nh) * nty).coerceIn(0f, (1f - nh).coerceAtLeast(0f))
+                                    )
+                                },
+                                valueRange = 1f..4f
+                            )
+                        }
+                        Column {
+                            Text("Vị trí ngang của vùng crop", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = tx,
+                                onValueChange = { v ->
+                                    layer = layer.copy(
+                                        cropX = ((1f - layer.cropW) * v.coerceIn(0f, 1f)).coerceIn(0f, (1f - layer.cropW).coerceAtLeast(0f))
+                                    )
+                                },
+                                valueRange = 0f..1f
+                            )
+                        }
+                        Column {
+                            Text("Vị trí dọc của vùng crop", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = ty,
+                                onValueChange = { v ->
+                                    layer = layer.copy(
+                                        cropY = ((1f - layer.cropH) * v.coerceIn(0f, 1f)).coerceIn(0f, (1f - layer.cropH).coerceAtLeast(0f))
+                                    )
+                                },
+                                valueRange = 0f..1f
+                            )
+                        }
+                    } else {
+                        val left = layer.cropX.coerceIn(0f, 0.95f)
+                        val right = (1f - layer.cropX - layer.cropW).coerceIn(0f, 0.95f)
+                        val top = layer.cropY.coerceIn(0f, 0.95f)
+                        val bottom = (1f - layer.cropY - layer.cropH).coerceIn(0f, 0.95f)
+                        Column {
+                            Text("Cắt bên trái: ${(left * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = left,
+                                onValueChange = { v ->
+                                    val r = (1f - layer.cropX - layer.cropW).coerceIn(0f, 0.95f)
+                                    val nw = (1f - v.coerceIn(0f, 0.9f) - r).coerceAtLeast(0.05f)
+                                    layer = layer.copy(cropX = (1f - r - nw).coerceIn(0f, 0.96f), cropW = nw)
+                                },
+                                valueRange = 0f..0.9f
+                            )
+                        }
+                        Column {
+                            Text("Cắt bên phải: ${(right * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = right,
+                                onValueChange = { v ->
+                                    val l = layer.cropX.coerceIn(0f, 0.95f)
+                                    val nw = (1f - l - v.coerceIn(0f, 0.9f)).coerceAtLeast(0.05f)
+                                    layer = layer.copy(cropW = nw)
+                                },
+                                valueRange = 0f..0.9f
+                            )
+                        }
+                        Column {
+                            Text("Cắt phía trên: ${(top * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = top,
+                                onValueChange = { v ->
+                                    val b = (1f - layer.cropY - layer.cropH).coerceIn(0f, 0.95f)
+                                    val nh = (1f - v.coerceIn(0f, 0.9f) - b).coerceAtLeast(0.05f)
+                                    layer = layer.copy(cropY = (1f - b - nh).coerceIn(0f, 0.96f), cropH = nh)
+                                },
+                                valueRange = 0f..0.9f
+                            )
+                        }
+                        Column {
+                            Text("Cắt phía dưới: ${(bottom * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = bottom,
+                                onValueChange = { v ->
+                                    val t = layer.cropY.coerceIn(0f, 0.95f)
+                                    val nh = (1f - t - v.coerceIn(0f, 0.9f)).coerceAtLeast(0.05f)
+                                    layer = layer.copy(cropH = nh)
+                                },
+                                valueRange = 0f..0.9f
+                            )
+                        }
+                    }
+                    AssistChip(
+                        onClick = {
+                            layer = layer.copy(
+                                cropX = 0f, cropY = 0f, cropW = 1f, cropH = 1f,
+                                cropAspectW = 0f, cropAspectH = 0f
+                            )
+                            showCustomCrop = false
+                        },
+                        label = { Text("Đặt lại crop") }
+                    )
+                    HorizontalDivider()
                 }
 
                 Column {

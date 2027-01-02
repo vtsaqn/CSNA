@@ -76,11 +76,15 @@ class LiveGlCompositor {
     private var oesTexLoc = 0
     private var oesMatLoc = 0
     private var oesAlphaLoc = 0
+    private var oesChromaKeyLoc = 0
+    private var oesChromaLoc = 0
 
     private var prog2d = 0
     private var t2dPosLoc = 0
     private var t2dTexLoc = 0
     private var t2dAlphaLoc = 0
+    private var t2dChromaKeyLoc = 0
+    private var t2dChromaLoc = 0
 
     private val oesEntries = ConcurrentHashMap<String, OesEntry>()
     private val tex2dEntries = HashMap<String, Tex2dEntry>()
@@ -152,11 +156,15 @@ class LiveGlCompositor {
         oesTexLoc = GLES20.glGetAttribLocation(progOes, "aTex")
         oesMatLoc = GLES20.glGetUniformLocation(progOes, "uTexMatrix")
         oesAlphaLoc = GLES20.glGetUniformLocation(progOes, "uAlpha")
+        oesChromaKeyLoc = GLES20.glGetUniformLocation(progOes, "uKeyChroma")
+        oesChromaLoc = GLES20.glGetUniformLocation(progOes, "uChroma")
 
         prog2d = createProgram(VERT_2D, FRAG_2D)
         t2dPosLoc = GLES20.glGetAttribLocation(prog2d, "aPos")
         t2dTexLoc = GLES20.glGetAttribLocation(prog2d, "aTex")
         t2dAlphaLoc = GLES20.glGetUniformLocation(prog2d, "uAlpha")
+        t2dChromaKeyLoc = GLES20.glGetUniformLocation(prog2d, "uKeyChroma")
+        t2dChromaLoc = GLES20.glGetUniformLocation(prog2d, "uChroma")
 
         initialized = true
     }
@@ -307,26 +315,30 @@ class LiveGlCompositor {
         for (layer in layers) {
             if (!layer.visible || layer.opacity <= 0.01f) continue
             if (layer.type == SourceType.AUDIO_URL) continue
+            val cx = layer.cropX.coerceIn(0f, 0.98f)
+            val cy = layer.cropY.coerceIn(0f, 0.98f)
+            val cw = layer.cropW.coerceIn(0.02f, 1f - cx)
+            val ch = layer.cropH.coerceIn(0.02f, 1f - cy)
             if (layer.type.isVideoStream) {
                 val entry = oesEntries[layer.id] ?: continue
                 if (!entry.hasFrame || layer.id !in onlineVideoIds) continue
-                val rect = computeRect(layer, entry.srcW, entry.srcH, canvasAspect)
-                drawOesQuad(entry.texId, entry.texMatrix, rect, layer.opacity)
+                val rect = computeRect(layer, entry.srcW * cw, entry.srcH * ch, canvasAspect)
+                drawOesQuad(entry.texId, entry.texMatrix, rect, layer.opacity, layer, cx, cy, cw, ch)
             } else {
                 val entry = tex2dEntries[layer.id] ?: continue
-                val rect = computeRect(layer, entry.srcW, entry.srcH, canvasAspect)
-                draw2dQuad(entry.texId, rect, layer.opacity)
+                val rect = computeRect(layer, entry.srcW * cw, entry.srcH * ch, canvasAspect)
+                draw2dQuad(entry.texId, rect, layer.opacity, layer, cx, cy, cw, ch)
             }
         }
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 
-    private fun computeRect(layer: LiveLayer, srcW: Int, srcH: Int, canvasAspect: Float): RectF {
-        if (!layer.fitCenter || srcW <= 0 || srcH <= 0 || layer.w <= 0f || layer.h <= 0f) {
+    private fun computeRect(layer: LiveLayer, srcW: Float, srcH: Float, canvasAspect: Float): RectF {
+        if (!layer.fitCenter || srcW <= 0f || srcH <= 0f || layer.w <= 0f || layer.h <= 0f) {
             return RectF(layer.x, layer.y, layer.x + layer.w, layer.y + layer.h)
         }
         val boxAspect = (layer.w * canvasAspect) / layer.h
-        val srcAspect = srcW.toFloat() / srcH.toFloat()
+        val srcAspect = srcW / srcH
         return if (srcAspect > boxAspect) {
             val scaledH = layer.h * (boxAspect / srcAspect)
             val top = layer.y + (layer.h - scaledH) / 2f
@@ -352,13 +364,22 @@ class LiveGlCompositor {
         quadBuffer.position(0)
     }
 
-    private fun drawOesQuad(texId: Int, texMatrix: FloatArray, rect: RectF, alpha: Float) {
+    private fun drawOesQuad(
+        texId: Int,
+        texMatrix: FloatArray,
+        rect: RectF,
+        alpha: Float,
+        layer: LiveLayer,
+        cx: Float, cy: Float, cw: Float, ch: Float
+    ) {
         setQuadFromNormRect(rect)
+        setOesTexCoordsCrop(cx, cy, cw, ch)
         GLES20.glUseProgram(progOes)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
         GLES20.glUniformMatrix4fv(oesMatLoc, 1, false, texMatrix, 0)
         GLES20.glUniform1f(oesAlphaLoc, alpha)
+        applyChromaUniforms(oesChromaKeyLoc, oesChromaLoc, layer)
         GLES20.glEnableVertexAttribArray(oesPosLoc)
         GLES20.glVertexAttribPointer(oesPosLoc, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
         GLES20.glEnableVertexAttribArray(oesTexLoc)
@@ -369,12 +390,20 @@ class LiveGlCompositor {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
     }
 
-    private fun draw2dQuad(texId: Int, rect: RectF, alpha: Float) {
+    private fun draw2dQuad(
+        texId: Int,
+        rect: RectF,
+        alpha: Float,
+        layer: LiveLayer,
+        cx: Float, cy: Float, cw: Float, ch: Float
+    ) {
         setQuadFromNormRect(rect)
+        set2dTexCoordsCrop(cx, cy, cw, ch)
         GLES20.glUseProgram(prog2d)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
         GLES20.glUniform1f(t2dAlphaLoc, alpha)
+        applyChromaUniforms(t2dChromaKeyLoc, t2dChromaLoc, layer)
         GLES20.glEnableVertexAttribArray(t2dPosLoc)
         GLES20.glVertexAttribPointer(t2dPosLoc, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
         GLES20.glEnableVertexAttribArray(t2dTexLoc)
@@ -383,6 +412,46 @@ class LiveGlCompositor {
         GLES20.glDisableVertexAttribArray(t2dPosLoc)
         GLES20.glDisableVertexAttribArray(t2dTexLoc)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+    }
+
+    private fun set2dTexCoordsCrop(x: Float, y: Float, w: Float, h: Float) {
+        texBuf2d.position(0)
+        texBuf2d.put(x); texBuf2d.put(y)
+        texBuf2d.put(x + w); texBuf2d.put(y)
+        texBuf2d.put(x); texBuf2d.put(y + h)
+        texBuf2d.put(x + w); texBuf2d.put(y + h)
+        texBuf2d.position(0)
+    }
+
+    private fun setOesTexCoordsCrop(x: Float, y: Float, w: Float, h: Float) {
+        // Ảnh OES có gốc tọa độ ở dưới-trái, còn crop tính từ trên-xuống.
+        val top = 1f - y
+        val bottom = 1f - (y + h)
+        texBufOes.position(0)
+        texBufOes.put(x); texBufOes.put(top)
+        texBufOes.put(x + w); texBufOes.put(top)
+        texBufOes.put(x); texBufOes.put(bottom)
+        texBufOes.put(x + w); texBufOes.put(bottom)
+        texBufOes.position(0)
+    }
+
+    private fun applyChromaUniforms(keyLoc: Int, chromaLoc: Int, layer: LiveLayer) {
+        if (keyLoc < 0 || chromaLoc < 0) return
+        if (layer.chromaKeyEnabled) {
+            val color = layer.chromaKeyColor
+            val r = Color.red(color) / 255f
+            val g = Color.green(color) / 255f
+            val b = Color.blue(color) / 255f
+            val cb = -0.169f * r - 0.331f * g + 0.5f * b
+            val cr = 0.5f * r - 0.419f * g - 0.081f * b
+            val threshold = layer.chromaKeySimilarity.coerceIn(0f, 1f) * 0.5f
+            val smooth = layer.chromaKeySmoothness.coerceIn(0f, 0.5f) * 0.5f
+            GLES20.glUniform2f(keyLoc, cb, cr)
+            GLES20.glUniform3f(chromaLoc, threshold, smooth, 1f)
+        } else {
+            GLES20.glUniform2f(keyLoc, 0f, 0f)
+            GLES20.glUniform3f(chromaLoc, 0f, 0f, 0f)
+        }
     }
 
     private fun syncOverlayTextures(layers: List<LiveLayer>, canvasW: Int, canvasH: Int) {
@@ -577,9 +646,18 @@ class LiveGlCompositor {
             varying vec2 vTex;
             uniform samplerExternalOES uTex;
             uniform float uAlpha;
+            uniform vec2 uKeyChroma;
+            uniform vec3 uChroma;
             void main() {
                 vec4 c = texture2D(uTex, vTex);
-                gl_FragColor = vec4(c.rgb, c.a * uAlpha);
+                float key = 1.0;
+                if (uChroma.z > 0.5) {
+                    float cb = dot(c.rgb, vec3(-0.169, -0.331, 0.5));
+                    float cr = dot(c.rgb, vec3(0.5, -0.419, -0.081));
+                    float d = distance(vec2(cb, cr), uKeyChroma);
+                    key = smoothstep(uChroma.x, uChroma.x + max(uChroma.y, 0.0001), d);
+                }
+                gl_FragColor = vec4(c.rgb, c.a * uAlpha * key);
             }
         """
 
@@ -598,9 +676,18 @@ class LiveGlCompositor {
             varying vec2 vTex;
             uniform sampler2D uTex;
             uniform float uAlpha;
+            uniform vec2 uKeyChroma;
+            uniform vec3 uChroma;
             void main() {
                 vec4 c = texture2D(uTex, vTex);
-                gl_FragColor = vec4(c.rgb, c.a * uAlpha);
+                float key = 1.0;
+                if (uChroma.z > 0.5) {
+                    float cb = dot(c.rgb, vec3(-0.169, -0.331, 0.5));
+                    float cr = dot(c.rgb, vec3(0.5, -0.419, -0.081));
+                    float d = distance(vec2(cb, cr), uKeyChroma);
+                    key = smoothstep(uChroma.x, uChroma.x + max(uChroma.y, 0.0001), d);
+                }
+                gl_FragColor = vec4(c.rgb, c.a * uAlpha * key);
             }
         """
     }
