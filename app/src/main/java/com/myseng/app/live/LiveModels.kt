@@ -76,6 +76,7 @@ data class LiveLayer(
     val audioVolume: Float = 1f,
     val cameraFacing: Int = 0,
     val linkInteractive: Boolean = false,
+    val linkZoom: Float = 1f,
     val chromaKeyEnabled: Boolean = false,
     val chromaKeyColor: Int = 0xFF00FF00.toInt(),
     val chromaKeySimilarity: Float = 0.35f,
@@ -112,6 +113,7 @@ data class LiveLayer(
         put("audioVolume", audioVolume.toDouble())
         put("cameraFacing", cameraFacing)
         put("linkInteractive", linkInteractive)
+        put("linkZoom", linkZoom.toDouble())
         put("chromaKeyEnabled", chromaKeyEnabled)
         put("chromaKeyColor", chromaKeyColor)
         put("chromaKeySimilarity", chromaKeySimilarity.toDouble())
@@ -149,6 +151,7 @@ data class LiveLayer(
                 audioVolume = o.optDouble("audioVolume", 1.0).toFloat().coerceIn(0f, 2f),
                 cameraFacing = o.optInt("cameraFacing", 0).coerceIn(0, 1),
                 linkInteractive = o.optBoolean("linkInteractive", false),
+                linkZoom = o.optDouble("linkZoom", 1.0).toFloat().coerceIn(0.5f, 3f),
                 chromaKeyEnabled = o.optBoolean("chromaKeyEnabled", false),
                 chromaKeyColor = o.optInt("chromaKeyColor", 0xFF00FF00.toInt()),
                 chromaKeySimilarity = o.optDouble("chromaKeySimilarity", 0.35).toFloat().coerceIn(0f, 1f),

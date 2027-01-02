@@ -472,6 +472,7 @@ private fun StudioLiveScreen(
                         selectedId = selectedId,
                         statuses = stats.layerStatuses,
                         onAddClick = { showAddSheet = true },
+                        onAddImage = { imagePickerLauncher.launch(arrayOf("image/*")) },
                         onSelect = { selectedId = it },
                         onEdit = { editingLayer = it },
                         onReconnect = { service.reconnectLayer(it) },
@@ -545,63 +546,15 @@ private fun StudioLiveScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Thêm nguồn / lớp phủ", style = MaterialTheme.typography.titleLarge)
-                AddSourceItem("Chia sẻ màn hình", "Ghi màn hình thiết bị (VirtualDisplay GPU)") {
+                AddSourceItem("Hình ảnh / Logo", "Chèn ảnh PNG trong suốt, watermark, khung viền, ảnh nền…") {
                     showAddSheet = false
-                    val l = LiveLayer(
-                        type = SourceType.SCREEN,
-                        name = "Màn hình",
-                        x = 0f, y = 0f, w = 1f, h = 1f,
-                        fitCenter = true
-                    )
-                    service.addLayer(l)
-                    selectedId = l.id
-                    if (!stats.hasMediaProjection) {
-                        pendingGoLiveWithProj = false
-                        val mgr = context.getSystemService(MediaProjectionManager::class.java)
-                        projectionLauncher.launch(mgr.createScreenCaptureIntent())
-                    }
-                }
-                AddSourceItem("Luồng RTSP", "Camera IP, OBS RTSP, MediaMTX (rtsp://…)") {
-                    showAddSheet = false
-                    pendingStreamType = SourceType.RTSP
-                }
-                AddSourceItem("Luồng HLS (.m3u8)", "Luồng HTTP Live Streaming") {
-                    showAddSheet = false
-                    pendingStreamType = SourceType.HLS
-                }
-                AddSourceItem("Luồng MPEG-TS (.ts)", "Luồng http://IP:PORT/live.ts hoặc UDP/HTTP") {
-                    showAddSheet = false
-                    pendingStreamType = SourceType.MPEG_TS
-                }
-                AddSourceItem("Camera (trước / sau)", "Camera2 phát trực tiếp vào bố cục, zero-copy") {
-                    showAddSheet = false
-                    requestCameraIfNeeded()
-                    val hasVideo = layers.any { it.type.isVideoStream }
-                    val l = LiveLayer(
-                        type = SourceType.CAMERA,
-                        name = "Camera sau",
-                        cameraFacing = 0,
-                        x = if (hasVideo) 0.55f else 0f,
-                        y = if (hasVideo) 0.55f else 0f,
-                        w = if (hasVideo) 0.42f else 1f,
-                        h = if (hasVideo) 0.42f else 1f,
-                        fitCenter = true
-                    )
-                    service.addLayer(l)
-                    selectedId = l.id
-                }
-                AddSourceItem("Nhạc nền (URL MP3, ...)", "Phát nhạc nền từ link, tự lặp lại, trộn vào livestream") {
-                    showAddSheet = false
-                    pendingStreamType = SourceType.AUDIO_URL
-                }
-                AddSourceItem("Liên kết (trang web)", "Lớp phủ hiển thị trang web, ví dụ sanq.fun; có thể bật/tắt thao tác trên trang") {
-                    showAddSheet = false
-                    pendingStreamType = SourceType.LINK
+                    imagePickerLauncher.launch(arrayOf("image/*"))
                 }
                 AddSourceItem("Văn bản / Chữ phủ", "Thêm chữ kéo thả tự do, nền màu, bóng chữ") {
                     showAddSheet = false
@@ -620,9 +573,58 @@ private fun StudioLiveScreen(
                     selectedId = l.id
                     editingLayer = l
                 }
-                AddSourceItem("Hình ảnh / Logo", "Chèn PNG trong suốt, watermark, khung viền") {
+                AddSourceItem("Chia sẻ màn hình", "Ghi màn hình thiết bị (VirtualDisplay GPU)") {
                     showAddSheet = false
-                    imagePickerLauncher.launch(arrayOf("image/*"))
+                    val l = LiveLayer(
+                        type = SourceType.SCREEN,
+                        name = "Màn hình",
+                        x = 0f, y = 0f, w = 1f, h = 1f,
+                        fitCenter = true
+                    )
+                    service.addLayer(l)
+                    selectedId = l.id
+                    if (!stats.hasMediaProjection) {
+                        pendingGoLiveWithProj = false
+                        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+                        projectionLauncher.launch(mgr.createScreenCaptureIntent())
+                    }
+                }
+                AddSourceItem("Camera (trước / sau)", "Camera2 phát trực tiếp vào bố cục, zero-copy") {
+                    showAddSheet = false
+                    requestCameraIfNeeded()
+                    val hasVideo = layers.any { it.type.isVideoStream }
+                    val l = LiveLayer(
+                        type = SourceType.CAMERA,
+                        name = "Camera sau",
+                        cameraFacing = 0,
+                        x = if (hasVideo) 0.55f else 0f,
+                        y = if (hasVideo) 0.55f else 0f,
+                        w = if (hasVideo) 0.42f else 1f,
+                        h = if (hasVideo) 0.42f else 1f,
+                        fitCenter = true
+                    )
+                    service.addLayer(l)
+                    selectedId = l.id
+                }
+                AddSourceItem("Liên kết (trang web)", "Lớp phủ hiển thị trang web, ví dụ sanq.fun; có thể phóng to và bật/tắt thao tác trên trang") {
+                    showAddSheet = false
+                    pendingStreamType = SourceType.LINK
+                }
+                AddSourceItem("Luồng RTSP", "Camera IP, OBS RTSP, MediaMTX (rtsp://…)") {
+                    showAddSheet = false
+                    pendingStreamType = SourceType.RTSP
+                }
+                AddSourceItem("Luồng HLS (.m3u8)", "Luồng HTTP Live Streaming") {
+                    showAddSheet = false
+                    pendingStreamType = SourceType.HLS
+                }
+                AddSourceItem("Luồng MPEG-TS (.ts)", "Luồng http://IP:PORT/live.ts hoặc UDP/HTTP") {
+                    showAddSheet = false
+                    pendingStreamType = SourceType.MPEG_TS
+                }
+                AddSourceItem("Nhạc nền (URL MP3, ...)", "Phát nhạc nền từ link, tự lặp lại, trộn vào livestream") {
+                    showAddSheet = false
+                    pendingStreamType = SourceType.AUDIO_URL
                 }
             }
         }
@@ -996,6 +998,8 @@ private fun PreviewCanvasBody(
 
 private class LinkOverlayWebView(context: Context) : WebView(context) {
     var interactive: Boolean = false
+    var desiredZoom: Float = 1f
+    var appliedZoom: Float = -1f
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (!interactive) return false
@@ -1010,6 +1014,16 @@ private class LinkOverlayWebView(context: Context) : WebView(context) {
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (!interactive) return false
         return super.onInterceptTouchEvent(event)
+    }
+}
+
+private fun applyLinkZoom(view: WebView, zoom: Float) {
+    val z = zoom.coerceIn(0.5f, 3f)
+    runCatching {
+        view.evaluateJavascript(
+            "(function(){try{var e=document.documentElement;if(e){e.style.zoom='$z';}}catch(err){}})()",
+            null
+        )
     }
 }
 
@@ -1044,9 +1058,15 @@ private fun LinkLayerWebView(
                 setBackgroundColor(AndroidColor.WHITE)
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        val wv = view as? LinkOverlayWebView ?: return
+                        wv.appliedZoom = wv.desiredZoom
+                        applyLinkZoom(wv, wv.desiredZoom)
+                    }
                 }
                 webChromeClient = WebChromeClient()
                 interactive = isInteractive
+                desiredZoom = layer.linkZoom.coerceIn(0.5f, 3f)
                 tag = normUrl
                 loadUrl(normUrl)
                 webView = this
@@ -1054,9 +1074,21 @@ private fun LinkLayerWebView(
         },
         update = { view ->
             view.interactive = isInteractive
-            view.alpha = layer.opacity.coerceIn(0f, 1f)
+            // Khi có Chroma key hoặc Crop, preview lấy hình đã xử lý từ bộ ghép GPU
+            // (WebView vẫn được giữ để chụp và nhận thao tác, nhưng ẩn khỏi preview).
+            val hasVisualFx = layer.chromaKeyEnabled ||
+                layer.cropX > 0.001f || layer.cropY > 0.001f ||
+                layer.cropW < 0.999f || layer.cropH < 0.999f
+            view.alpha = if (hasVisualFx) 0.001f else layer.opacity.coerceIn(0f, 1f)
+            val wantZoom = layer.linkZoom.coerceIn(0.5f, 3f)
+            view.desiredZoom = wantZoom
+            if (view.appliedZoom != wantZoom) {
+                view.appliedZoom = wantZoom
+                applyLinkZoom(view, wantZoom)
+            }
             if (view.tag != normUrl) {
                 view.tag = normUrl
+                view.appliedZoom = -1f
                 view.loadUrl(normUrl)
             }
         },
@@ -1203,6 +1235,7 @@ private fun SourcesTab(
     selectedId: String?,
     statuses: Map<String, SourceStatus>,
     onAddClick: () -> Unit,
+    onAddImage: () -> Unit,
     onSelect: (String) -> Unit,
     onEdit: (LiveLayer) -> Unit,
     onReconnect: (String) -> Unit,
@@ -1225,14 +1258,25 @@ private fun SourcesTab(
             FilledTonalButton(onClick = onAddClick, modifier = Modifier.weight(1f)) {
                 Icon(Icons.Default.Add, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Thêm nguồn / lớp phủ")
+                Text("Thêm nguồn / lớp phủ", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (layers.any { it.type == SourceType.SCREEN && statuses[it.id] != SourceStatus.ONLINE }) {
-                OutlinedButton(onClick = onRequestScreenPerm) {
-                    Icon(Icons.Default.Share, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Cấp màn")
-                }
+            OutlinedButton(onClick = onAddImage) {
+                Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Ảnh")
+            }
+        }
+        if (layers.any { it.type == SourceType.SCREEN && statuses[it.id] != SourceStatus.ONLINE }) {
+            OutlinedButton(
+                onClick = onRequestScreenPerm,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 6.dp)
+            ) {
+                Icon(Icons.Default.Share, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Cấp quyền chia sẻ màn hình")
             }
         }
 
@@ -2045,6 +2089,17 @@ private fun EditLayerDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Column {
+                        Text(
+                            "Tỷ lệ phóng to trang: ${(layer.linkZoom * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Slider(
+                            value = layer.linkZoom.coerceIn(0.5f, 3f),
+                            onValueChange = { layer = layer.copy(linkZoom = it) },
+                            valueRange = 0.5f..3f
+                        )
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
                             Text("Cho phép thao tác vào trang", style = MaterialTheme.typography.bodySmall)
@@ -2064,7 +2119,7 @@ private fun EditLayerDialog(
                         )
                     }
                     Text(
-                        "Trang web luôn được đưa vào luồng phát. Bật thao tác khi cần cuộn/bấm để hiển thị nội dung mong muốn, sau đó có thể tắt lại để kéo thả lớp.",
+                        "Trang web luôn được đưa vào luồng phát. Có thể dùng Crop / Chroma key bên dưới cho cả trang web; khi đang bật hiệu ứng, preview lấy hình từ luồng ghép (cập nhật ~8 hình/giây) để hiển thị đúng kết quả. Bật thao tác khi cần cuộn/bấm, sau đó tắt lại để kéo thả lớp.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2092,7 +2147,7 @@ private fun EditLayerDialog(
                     ColorRow(BG_COLORS, layer.bgColor) { layer = layer.copy(bgColor = it) }
                 }
 
-                if (layer.type != SourceType.AUDIO_URL && layer.type != SourceType.LINK) {
+                if (layer.type != SourceType.AUDIO_URL) {
                     HorizontalDivider()
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
